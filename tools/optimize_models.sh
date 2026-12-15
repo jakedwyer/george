@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # Rebuild every generated asset:
 #   Blender (bpy) models  -> GLB -> gltf-transform (quantize; drivers also simplified) -> assets/models.js
-#   Blender/Cycles bakes  -> albedo / normal / roughness JPEG sets  ┐
-#   Blender/Cycles sky    -> equirectangular HDRI                    ┴-> assets/textures.js
+#   Blender/Cycles bakes  -> albedo / normal / roughness JPEG sets  -> assets/textures.js
 # Requires: pip install bpy ; npm i -g @gltf-transform/cli   (or npx)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-RAW=build/models; OPT=build/opt; TEX=build/tex; SKY=build/sky.hdr
+RAW=build/models; OPT=build/opt; TEX=build/tex
 rm -rf "$RAW" "$OPT" "$TEX"; mkdir -p "$RAW" "$OPT" "$TEX"
 
 python3 tools/blender_build.py --out "$RAW"
@@ -31,5 +30,4 @@ print("assets/models.js written:", len(models), "models")
 PY
 
 python3 tools/blender_textures.py --out "$TEX"
-python3 tools/blender_sky.py --out "$SKY"
-python3 tools/embed_textures.py --tex "$TEX" --sky "$SKY" --out assets/textures.js
+python3 tools/embed_textures.py --tex "$TEX" --out assets/textures.js
