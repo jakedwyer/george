@@ -30,7 +30,7 @@ function numberTexture(P,num,jersey,ink){
     t=canvasTex(256,256,(c,w,h)=>{
       c.fillStyle=jersey; c.fillRect(0,0,w,h); c.fillStyle=ink; c.textAlign="center"; c.textBaseline="middle";
       const last=P.name.split(" ").slice(-1)[0].toUpperCase();
-      let size=46; c.font=`800 ${size}px 'Arial Narrow','Helvetica Neue',Arial,sans-serif`; while(c.measureText(last).width>w*0.9&&size>18){ size-=2; c.font=`800 ${size}px 'Arial Narrow','Helvetica Neue',Arial,sans-serif`; }
+      let size=46; c.font=`800 ${size}px 'Arial Narrow','Helvetica Neue',Arial,sans-serif`; while(c.measureText(last).width>w*0.74&&size>14){ size-=2; c.font=`800 ${size}px 'Arial Narrow','Helvetica Neue',Arial,sans-serif`; }
       c.fillText(last,w/2,40);
       c.font="900 176px 'Arial Narrow','Helvetica Neue',Arial,sans-serif"; c.fillText(String(num),w/2,160);
     });

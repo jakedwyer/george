@@ -1065,14 +1065,26 @@ def add_chassis(c):
     yin = yw - tw / 2 - 0.07
     zb = b.zbot(0.0)
     xr, xf = b.xr + 0.04, b.xf - 0.04
-    G.poly([(xr, -yin, zb + 0.04), (xf, -yin, zb + 0.04), (xf, yin, zb + 0.04), (xr, yin, zb + 0.04)], 'under', facing=(0, 0, -1))
+    knots = [p[0] for p in S['plan']] + [p[0] for p in S['bot']] + list(np.arange(xr, xf, 0.3))
+
+    def belly(x0, x1, inner):
+        """Belly plate strip from x0 to x1 that follows the plan and the rocker line; inner=True: the
+        middle strip between the wheels, else the two side strips out to the sills."""
+        xs = sorted({x0, x1} | {x for x in knots if x0 + 0.02 < x < x1 - 0.02})
+        row = [(x, b.halfw(x) - 0.05, b.zbot(x) + 0.04) for x in xs]
+        for (xa, wa, za), (xb, wb_, zb_) in zip(row, row[1:]):
+            if inner:
+                wa, wb_ = min(wa, yin), min(wb_, yin)
+                G.poly([(xa, -wa, za), (xb, -wb_, zb_), (xb, wb_, zb_), (xa, wa, za)], 'under', facing=(0, 0, -1))
+            elif min(wa, wb_) > yin + 0.01:
+                for sg in (1, -1):
+                    G.poly([(xa, sg * yin, za), (xb, sg * yin, zb_), (xb, sg * wb_, zb_), (xa, sg * wa, za)], 'under', facing=(0, 0, -1))
+    belly(xr, xf, True)
     af, ar = S['_arch_front']['vis'], S['_arch_rear']['vis']
-    spans = [(xr, min(p[0] for p in ar)), (max(p[0] for p in ar), min(p[0] for p in af)), (max(p[0] for p in af), xf)]
-    mk = G.mark()
-    for x0, x1 in spans:
+    for x0, x1 in ((xr, min(p[0] for p in ar)), (max(p[0] for p in ar), min(p[0] for p in af)), (max(p[0] for p in af), xf)):
         if x1 - x0 > 0.02:
-            w0, w1 = b.halfw(x0) - 0.05, b.halfw(x1) - 0.05
-            G.poly([(x0, yin, zb + 0.04), (x1, yin, zb + 0.04), (x1, w1, zb + 0.04), (x0, w0, zb + 0.04)], 'under', facing=(0, 0, -1))
+            belly(x0, x1, False)
+    mk = G.mark()
     # frame rails
     G.box((xf - xr - 0.25, 0.07, 0.13), ((xf + xr) / 2, 0.40, zb - 0.03), 'under')
     G.mirror(mk)
@@ -1129,8 +1141,6 @@ def add_interior(c):
             if xs_:
                 lo, hi = min(xs_) - 0.045, max(xs_) + 0.045
                 segs = [q for s0, s1 in segs for q in ((s0, min(s1, lo)), (max(s0, hi), s1)) if q[1] - q[0] > 0.01]
-                if end == 'front' and lo < x1:          # toe board over the front wheel housing
-                    G.poly([(lo, yin, z), (lo, win, z), (x1, win, z + 0.32), (x1, yin, z + 0.32)], mat, facing=(-0.5, 0, 1))
         for s0, s1 in segs:
             G.poly([(s0, yin, z), (s1, yin, z), (s1, win, z), (s0, win, z)], mat, facing=(0, 0, 1))
         G.mirror(mk)
@@ -1142,19 +1152,36 @@ def add_interior(c):
         floor(xbed, xfw, zf, fm)
         floor(xre, xbed, zr, rm)
         G.poly([(xbed, -win, zf), (xbed, win, zf), (xbed, win, zr), (xbed, -win, zr)], rm, facing=(-1, 0, 0))
-    G.poly([(xfw, -win, zf), (xfw, win, zf), (xfw, win, b.ztop(xc) - 0.02), (xfw, -win, b.ztop(xc) - 0.02)], 'interior', facing=(-1, 0, 0))
-    # rear wheel housings inside the cabin / bed: the arch outline, a little larger than the liner
-    A = dict(S['_arch_rear'])
-    if A.get('kind', 'round') == 'round':
-        A['r'] += 0.035
-    else:
-        A['bot'], A['top'], A['z'] = A['bot'] + 0.035, A['top'] + 0.035, A['z'] + 0.035
-    hp = clip_above(arch_path(A['x'], A, 12), lambda x: zr + 0.002)
-    if len(hp) >= 3 and win - yin > 0.05:
+
+    def housing(end, z, mat):
+        """Wheel housing inside the cabin / bed: the arch outline, a little larger than the liner.
+        The front ones only show where the arch reaches back past the bulkhead; returns the height
+        at which a front housing meets the bulkhead."""
+        A = dict(S['_arch_' + end])
+        if not A.get('cut', True) or win - yin < 0.05:
+            return z
+        if A.get('kind', 'round') == 'round':
+            A['r'] += 0.035
+        else:
+            A['bot'], A['top'], A['z'] = A['bot'] + 0.035, A['top'] + 0.035, A['z'] + 0.035
+        front = end == 'front'
+        hp = clip_above(arch_path(A['x'], A, 12), lambda x: z + 0.002 if (not front or x < xfw) else 1e9)
+        if len(hp) < 3:
+            return z
         mk = G.mark()
-        G.sweep([(x, win + 0.02, z) for x, z in hp], [(0.0, yin - win - 0.02), (0.0, 0.0)], rm, up=(0, 1, 0), closed_prof=False)
-        G.poly([(x, yin, z) for x, z in hp], rm, facing=(0, -1, 0))
+        G.sweep([(x, win + 0.02, zz) for x, zz in hp], [(0.0, yin - win - 0.02), (0.0, 0.0)], mat, up=(0, 1, 0), closed_prof=False)
+        G.poly([(x, yin, zz) for x, zz in hp] + ([(xfw, yin, z)] if front else []), mat, facing=(0, -1, 0))
         G.mirror(mk)
+        return hp[0][1]
+    housing('rear', zr, rm)
+    zh = housing('front', zf, fm)
+    # bulkhead: stays inside the bonnet and steps over the front wheel housings
+    wfw, zfw = min(win, b.halfw(xfw) - 0.045), min(b.ztop(xc), b.ztop(xfw)) - 0.02
+    yb = min(yin, wfw)
+    G.poly([(xfw, -yb, zf), (xfw, yb, zf), (xfw, yb, zfw), (xfw, -yb, zfw)], 'interior', facing=(-1, 0, 0))
+    if wfw > yb + 0.01 and zfw > zh + 0.01:
+        for sg in (1, -1):
+            G.poly([(xfw, sg * yb, zh), (xfw, sg * wfw, zh), (xfw, sg * wfw, zfw), (xfw, sg * yb, zfw)], 'interior', facing=(-1, 0, 0))
     # dashboard
     dm = I.get('dash_mat', 'interior')
     dz = I.get('dash_z', belt - 0.02)
