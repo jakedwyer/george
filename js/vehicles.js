@@ -47,7 +47,7 @@ function clearCoat(root,name,coat=1,coatRough=0.06){
   root.traverse(o=>{
     if(!o.isMesh)return;
     const sw=m=>{ if(m.name!==name||m.isMeshPhysicalMaterial)return m; let n=done.get(m);
-      if(!n){ n=new THREE.MeshPhysicalMaterial({color:m.color,roughness:m.roughness,metalness:m.metalness,side:m.side,clearcoat:coat,clearcoatRoughness:coatRough}); n.name=m.name; n.userData=m.userData; done.set(m,n); }
+      if(!n){ n=new THREE.MeshPhysicalMaterial({color:m.color,roughness:m.roughness,metalness:m.metalness,side:m.side,vertexColors:m.vertexColors,clearcoat:coat,clearcoatRoughness:coatRough}); n.name=m.name; n.userData=m.userData; done.set(m,n); }
       return n; };
     o.material=Array.isArray(o.material)?o.material.map(sw):sw(o.material);
   });
@@ -157,6 +157,7 @@ function finishRig(root,def,mats){
     else if(n==="lightAmber"){ m.emissive=new THREE.Color(1,0.45,0.05); m.emissiveIntensity=0.25; }
     else if(n==="trim"||n==="grille"||n==="under"||n==="interior"){ if(m.clearcoat!==undefined)m.clearcoat=0; }
     else if(n==="canvas"){ m.roughness=0.95; if(m.clearcoat!==undefined)m.clearcoat=0; }
+    if(LOWFX&&m.clearcoat)m.clearcoat=0;          // phones: plain gloss, no second specular lobe
     mats.push(m);
   });
 }
