@@ -46,7 +46,7 @@ const AUDIO=(()=>{
     move:()=>tone(740,0.05,{type:"triangle",vol:0.12}),
     ok:()=>arp([76,83],0.06,{type:"triangle",vol:0.14}),
     back:()=>arp([72,67],0.06,{type:"triangle",vol:0.12}),
-    count:()=>tone(440,0.16,{type:"square",vol:0.11}),
+    count:()=>{ tone(520,0.12,{type:"triangle",vol:0.16}); noise(0.05,{f:1800,vol:0.06}); },
     go:()=>{ tone(880,0.5,{type:"square",vol:0.12}); tone(1320,0.5,{type:"triangle",vol:0.1}); },
     throw:()=>{ noise(0.16,{f:900,fTo:3200,vol:0.16,q:1.4}); tone(520,0.12,{type:"triangle",to:260,vol:0.08}); },
     hit:()=>{ noise(0.14,{f:500,fTo:120,vol:0.3,filter:"lowpass"}); arp([72,76,79,84],0.05,{vol:0.1}); },
@@ -71,6 +71,18 @@ const AUDIO=(()=>{
     win:()=>{ [[72,0],[76,0.12],[79,0.24],[84,0.36],[79,0.52],[84,0.64],[88,0.8]].forEach(([m,d])=>tone(hz(m),m===88?0.6:0.18,{vol:0.12,delay:d}));
               [[48,0],[55,0.36],[60,0.8]].forEach(([m,d])=>tone(hz(m),0.4,{type:"triangle",vol:0.16,delay:d})); },
     finish:()=>arp([72,76,79,76,79,84],0.1,{type:"triangle",vol:0.14,len:0.2}),
+    // a referee's pea whistle: two close high tones with a fast warble
+    whistle:()=>{ for(const f of [2850,3080]){ if(!ctx)return; const t=ctx.currentTime, o=ctx.createOscillator(), l=ctx.createOscillator(), lg=ctx.createGain(), g=ctx.createGain();
+        o.type="sine"; o.frequency.value=f; l.type="sine"; l.frequency.value=38; lg.gain.value=110; l.connect(lg); lg.connect(o.frequency);
+        g.gain.setValueAtTime(0.0001,t); g.gain.linearRampToValueAtTime(0.16,t+0.02); g.gain.setValueAtTime(0.16,t+0.5); g.gain.exponentialRampToValueAtTime(0.0001,t+0.68);
+        o.connect(g); g.connect(sfxBus); o.start(t); l.start(t); o.stop(t+0.72); l.stop(t+0.72); }
+      noise(0.6,{f:3000,q:3,vol:0.05}); },
+    // the goal horn: a stack of low saws, long and loud
+    horn:()=>{ for(const [f,v] of [[116,0.16],[174,0.13],[233,0.11],[349,0.06]])tone(f,1.15,{type:"sawtooth",vol:v,attack:0.03}); noise(0.9,{f:500,q:0.5,vol:0.05}); },
+    // ball on the pipe
+    pipe:()=>{ tone(1480,0.5,{type:"sine",vol:0.2}); tone(2230,0.35,{type:"sine",vol:0.1}); tone(3340,0.2,{type:"triangle",vol:0.05}); noise(0.05,{f:2500,vol:0.2}); },
+    // ball into the net (somebody else's goal)
+    net:()=>{ noise(0.22,{f:1400,fTo:500,vol:0.16,q:0.8}); tone(196,0.4,{type:"sawtooth",vol:0.05}); },
   };
   const play=name=>{ if(!S.sfx||!ensure())return; const f=SFX[name]; if(f){ try{f();}catch(_){ } } };
 

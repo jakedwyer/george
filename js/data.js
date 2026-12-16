@@ -1,7 +1,7 @@
 'use strict';
 /* ================================================================
    LAXFOO RACING â€” shared data
-   Sticks, crosse-players, rigs, the Home Circuit and its power-ups.
+   Sticks, crosse-players, rigs, the Home Field circuit and its power-ups.
    Loaded first; every other script reads these globals.
    ================================================================ */
 
@@ -101,15 +101,14 @@ const TRACK_W = 250, SHOULDER = 55, WALL_OFF = TRACK_W/2 + SHOULDER;   // road Â
 // (around the pool) -> kitchen -> living-room S-bend -> hallway -> finish line.
 const TRACK_CTRL = [[1000,1950],[1600,1930],[2100,1880],[2600,1750],[2900,1350],[2850,900],[2550,600],[2100,400],
                     [1650,470],[1380,700],[1180,980],[850,1120],[540,1260],[370,1520],[450,1820],[700,1950]];
-// Zones: control-point ranges with their look. `set` = baked PBR floor set, `col` = road tint,
-// `sh` = shoulder tint, `bar` = the two barrier colours, `room` = indoors (gets a back wall + floor apron).
+// Zones: which stretch of the lap runs through which part of the house (control-point ranges).
 const ZONES = [
-  {name:"Garage",      from:0,  to:1,  set:"concrete", col:0x7d8794, tile:170, sh:0x5f6875, bar:[0xffc61a,0x2b3038], room:true,  wall:0xc9d3df, trim:0xff8a1f},
-  {name:"Bedroom",     from:1,  to:2,  set:"carpet",   col:0x8f7bf0, tile:90,  sh:0x6f5ed0, bar:[0x35b8ff,0xffffff], room:true,  wall:0x9fd6ff, trim:0xffffff},
-  {name:"Backyard",    from:2,  to:7,  set:"stone",    col:0xf0cf9a, tile:140, sh:0x58b948, bar:[0xff5a3c,0xffffff], room:false},
-  {name:"Kitchen",     from:7,  to:9,  set:"checker",  col:0xffffff, tile:120, sh:0xbfe9dd, bar:[0xff4f7b,0xffffff], room:true,  wall:0xfff1c9, trim:0xff4f7b},
-  {name:"Living Room", from:9,  to:12, set:"wood",     col:0xf2b56e, tile:130, sh:0xc98a4c, bar:[0x19d3c5,0xffffff], room:true,  wall:0xffc9a3, trim:0xffffff},
-  {name:"Hallway",     from:12, to:16, set:"wood",     col:0xe09a58, tile:130, sh:0xb9783f, bar:[0xb56cff,0xffffff], room:true,  wall:0xbfe3c0, trim:0xffffff},
+  {name:"Garage",      from:0,  to:1,  room:true},
+  {name:"Bedroom",     from:1,  to:2,  room:true},
+  {name:"Backyard",    from:2,  to:7,  room:false},
+  {name:"Kitchen",     from:7,  to:9,  room:true},
+  {name:"Living Room", from:9,  to:12, room:true},
+  {name:"Mudroom",     from:12, to:16, room:true},
 ];
 const TRACK = {pts:[], N:0, len:0, ctrlS:[]};
 (function buildTrackSamples(){
@@ -178,24 +177,20 @@ function clearOfTrack(x,y,r){
 }
 
 /* ---------------- TRACK FURNITURE ---------------- */
-const POOL = {x:2130,y:930,w:330,h:250};
-const TRAMPOLINE = {x:2350,y:1560,r:100};
 // boost pads
 const PADS = [{s:0.12,lat:0},{s:0.30,lat:0},{s:0.64,lat:-30},{s:0.775,lat:0}].map(p=>{const t=trackAt(p.s,p.lat);return {x:t.x,y:t.y,ang:t.a,r:62,s:p.s};});
 // jump ramps: drive up the wedge and fly. len along the track, w across it, h tall at the lip.
 const RAMPS = [{s:0.185,lat:0},{s:0.475,lat:0}].map(r=>{const t=trackAt(r.s,r.lat);return {x:t.x,y:t.y,ang:t.a,len:100,w:130,h:28,s:r.s};});
-// drive-through set pieces (purely visual; the barriers still bound the road)
-const UNDERPASS = {table:0.610, tunnel:0.748};
-// power-ups: five of them, held one at a time, picked up from the "?" boxes on the track
+// power-ups: five of them, held one at a time, picked up from the water bottles on the turf
 const POWERUPS={
-  star:  {name:"STAR POWER",      tip:"Nobody can plunk you. Bump rivals to spin them out!", dur:8,  color:"#ffd23f"},
-  rocket:{name:"ROCKET BOOST",    tip:"Zoom! Way faster for a few seconds.",                 dur:5,  color:"#ff6a3c"},
-  grip:  {name:"STICKY TIRES",    tip:"Turn on a dime and never slow down on the edges.",    dur:10, color:"#35b8ff"},
-  swing: {name:"HOP OUT & SWING", tip:"Park, hop out and whack every rig near you.",         dur:0,  color:"#3ddc6f"},
-  storm: {name:"BALL STORM",      tip:"Six balls at once!",                                  dur:0,  color:"#b56cff"},
+  star:  {name:"FULL PADS",       tip:"Nobody can hit you. Bump rivals to spin them out!", dur:8,  color:"#ffd23f"},
+  rocket:{name:"FAST BREAK",      tip:"Zoom! Way faster for a few seconds.",               dur:5,  color:"#ff6a3c"},
+  grip:  {name:"FRESH CLEATS",    tip:"Turn on a dime and never slow down off the turf.",  dur:10, color:"#35b8ff"},
+  swing: {name:"STICK CHECK",     tip:"Park, hop out and check every rig near you.",       dur:0,  color:"#3ddc6f"},
+  storm: {name:"BUCKET OF BALLS", tip:"Six balls at once!",                                dur:0,  color:"#b56cff"},
 };
 const POWERUP_IDS=Object.keys(POWERUPS);
-// "?" boxes come in rows of three across the road, Mario Kart style
+// water bottles sit in rows of three across the turf
 const ITEM_ROWS=[0.065,0.25,0.555,0.835];
 const ITEM_SPOTS=[]; for(const s of ITEM_ROWS)for(const lat of [-72,0,72]){const t=trackAt(s,lat);ITEM_SPOTS.push({x:t.x,y:t.y,mesh:null,t:0});}
 // loose ground balls sit at these spots and respawn

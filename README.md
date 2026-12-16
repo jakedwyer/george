@@ -1,65 +1,65 @@
 # LaxFoo Racing
 
-**A lacrosse kart racer for kids.** Six RC rigs race five laps of the **Home Circuit**, a toy
-race track laid through a real house and its backyard. Scoop lacrosse balls, plunk the racer
-ahead, win better sticks, smash mystery boxes for power-ups, and be first across the line.
+**A lacrosse racing game.** Six 1:10 scale radio-control SUVs race five laps of the **Home
+Circuit**, a strip of practice turf rolled through a real house and its backyard. A lacrosse
+player rides in the roof hatch of every rig. Scoop ground balls, shoot on the three goals,
+plunk the rig ahead, and work your way up through 50 sticks.
 
 ## Play it
 
 **Live site:** https://jakedwyer.github.io/george/ (published from `main` by the GitHub Pages
 workflow in `.github/workflows/pages.yml`).
 
-Or open `index.html` in any modern browser. Everything is client-side and three.js is
-vendored, so it also runs from `file://`.
+Or open `index.html` in any modern browser. Everything is client-side, three.js is vendored
+and every asset is embedded, so it also runs from `file://`.
 
 ```sh
 python3 -m http.server 8000   # then visit http://localhost:8000
 ```
 
-Add `?fast` to the URL for a lighter graphics mode on weak hardware.
+Add `?fast` to the URL for a lighter graphics mode on weak hardware. The full download is
+about 35 MB, most of it scanned furniture.
+
+## The lacrosse
+
+- **Face-off start.** "Down", "Set", whistle.
+- **Ground balls.** Yellow balls lie on the turf. Drive over one to scoop it into your
+  pocket. Out of balls means out of shots.
+- **Three goals.** One in the hallway and two in the backyard, each with a painted crease.
+  When your aim ring jumps to a net and says **SHOOT!**, throw. A **goal** gives you the
+  next stick, a fresh ball and a burst of speed. Hit the pipe and the ball kicks back out
+  as a ground ball. One shot per net per lap.
+- **Plunk a rival.** Throw at the rig ahead. A hit gives you the next stick and costs them
+  one.
+- **50 sticks.** Every stick throws faster, farther and holds more balls, from the
+  Splintered Loaner up.
+- **Water bottles** sit in rows of three across the turf. Grab one for a power-up.
+
+| Power-up | What it does |
+|---|---|
+| **Full Pads** | Nobody can hit you for 8 seconds, and bumping a rival spins them out. |
+| **Fast Break** | Way faster for 5 seconds. |
+| **Fresh Cleats** | Turn on a dime and never slow down off the turf, 10 seconds. |
+| **Stick Check** | Park, hop out and check every rig near you. |
+| **Bucket of Balls** | Six balls at once. |
+
+The results screen counts goals, ground balls, hits and your top stick.
 
 ## Built for a nine-year-old
 
 **Kid Mode** is on by default. Toggle it on the title screen or in the pause menu.
 
-- **The truck drives itself.** Auto-gas keeps you rolling, so you only steer and throw.
-- **Smart steering** eases you toward the road ahead, firmly near the walls. Your own
-  steering always wins when you push.
-- **Auto-rescue.** Stuck on something or facing the wrong way? You are lifted back onto the
-  track in a couple of seconds. Press `R` to ask for it yourself.
-- **Lock-on throws.** A ring shows who your throw will hit, and balls curve toward them.
-- **Fair racing.** The computer racers slow down when they get ahead and go easy on you
-  right after you have been plunked, so the pack stays together.
-- **Coaching bubbles** explain steering, throwing, power-ups and ramps the first few races,
-  then get out of the way.
-- **Three how-to cards** before the first race, and every button has a picture on it.
+- **The rig drives itself.** Auto-gas keeps you rolling, so you only steer and throw.
+- **Smart steering** eases you toward the turf ahead. Your own steering always wins.
+- **Auto-rescue.** Stuck or facing the wrong way? You are lifted back onto the track in a
+  couple of seconds. Press `R` to ask for it yourself.
+- **Lock-on throws.** A ring shows what your throw will hit, and balls curve toward it.
+  Shots on goal almost always go in.
+- **Fair racing.** The computer racers slow down when they get ahead.
+- **Coaching tips** explain steering, throwing, shooting and power-ups the first few races.
+- **Four how-to cards** before the first race, and every button has a picture on it.
 
 **Pro Mode** turns the helpers off: manual gas, no steering help, faster rivals.
-
-## How a race works
-
-- **Five laps, six racers.** Your place, lap, time, a minimap and the running order are
-  always on screen.
-- **Scoop and throw.** Drive over the glowing yellow balls to scoop them. Throw to plunk
-  the racer ahead. Every hit gives you the next stick of **50**: faster throws, longer
-  range, bigger balls, more balls in the pocket. Get plunked and you drop a stick.
-- **Mystery boxes** come in rows of three across the road. Smash one and a roulette picks
-  a power-up. Racers further back get the stronger ones.
-- **Boost pads** fire you forward. **Jump ramps** send you flying.
-- **Drift** through a bend and let go for a mini-turbo. Blue sparks are good, orange are
-  better.
-- Finish on the podium for stars, confetti and a results table. Your wins, best race and
-  best lap are saved on the device.
-
-### Power-ups
-
-| Power-up | What it does |
-|---|---|
-| **Star Power** | Nobody can plunk you for 8 seconds, and bumping a rival spins them out. |
-| **Rocket Boost** | Way faster for 5 seconds, with flames. |
-| **Sticky Tires** | Turn on a dime and never slow down on the edges, 10 seconds. |
-| **Hop Out & Swing** | Park, hop out and whack every rig near you. |
-| **Ball Storm** | Six balls at once. |
 
 ## Controls
 
@@ -67,7 +67,7 @@ Add `?fast` to the URL for a lighter graphics mode on weak hardware.
 |---|---|---|---|
 | Steer | `A` `D` or arrows | Big arrow buttons, or drag anywhere on the road | Left stick or D-pad |
 | Gas / brake | `W` / `S` (Kid Mode has auto-gas) | GAS / BRAKE | Right / left trigger |
-| Throw | `Space` or `X`, or click the road | THROW, or tap the road | **A** |
+| Throw or shoot | `Space` or `X`, or click the road | THROW, or tap the road | **A** |
 | Use power-up | `E`, `F` or `Enter` | Tap the power-up box | **X**, **B** or **Y** |
 | Drift | `Shift` | DRIFT | Either bumper |
 | Rescue | `R` | | |
@@ -84,12 +84,11 @@ lighter tier on mobile GPUs.
 
 ## The track
 
-The **Home Circuit** is a closed loop through six rooms: **Garage** (start and finish under
-a gantry with working start lights), **Bedroom**, **Backyard**, **Kitchen**, **Living Room**
-and **Hallway**. You are the size of an RC car, so everything around you is giant: a bed, a
-couch, a fridge, a swing set, a pool with a rubber duck. The road dives under the kitchen
-table and through a cardboard-box speed tunnel. Doorways carry the room name, the walls are
-toy bricks, and every corner has chevron boards.
+The **Home Circuit** is a closed loop: **Garage** (face-off and finish under a gantry),
+**Bedroom**, out over a ramp into the **Backyard**, back in through the **Kitchen**, the
+**Living Room** and the **Hallway**. The house is real size and the rigs are 1:10, so a
+sofa is a grandstand and a lacrosse ball is the size of a wheel. Lacrosse gear is lying
+everywhere: sticks against the walls, helmets, gloves, ball buckets, cones, a rebounder.
 
 ## The garage
 
@@ -101,7 +100,7 @@ Every rig is a 4WD SUV, rarity-tiered from Common to Legendary:
 | Uncommon | Jeep Cherokee XJ · '21 Bronco Badlands · '97 4Runner Limited |
 | Rare | Land Rover Defender 90 · Willys CJ-5 |
 | Epic | '66 Bronco Half-Cab · Range Rover Classic |
-| **Legendary** | **'85 Toyota 4Runner SR5 Soft Top**: tan, open-top, and the only one in existence. Starts at Stick 3. |
+| **Legendary** | **'85 Toyota 4Runner SR5 Soft Top**: tan, top off, and the only one in existence. Starts at Stick 3. |
 
 Rarer rigs run hotter stats. The computer never takes the '85. If you don't drive it,
 nobody does.
@@ -112,7 +111,7 @@ Two rosters: the **Cannons** (Marcus Holman, Asher Nolting, Matt Campbell, Colin
 Owen Grant) and **Carnegie Mellon** (Colin Schallenberg, Xander Dixon and a walk-on). Each
 has one perk, such as faster throws, a ball vacuum or quicker reloads. The roster is the
 `PLAYERS` list in `js/data.js`. The perks are game bonuses, not statements about the real
-players.
+players, and the figures are generic helmeted players, not likenesses.
 
 ## How it is built
 
@@ -120,28 +119,54 @@ Plain script files, no build step. They load in this order:
 
 | File | What it holds |
 |---|---|
-| `vendor/three-bundle.js` | three.js r152 with the glTF loader and post-processing passes |
-| `assets/models.js`, `assets/textures.js` | Blender-built models and Cycles-baked PBR textures as data URIs |
-| `js/data.js` | Sticks, players, rigs, the track spline, pads, ramps, item rows, power-ups |
+| `vendor/three-bundle.js` | three.js r152 with the glTF loader, HDR loader and post-processing passes |
+| `assets/models.js` | The twelve rigs, the player, the stick and the lacrosse gear, built in Blender |
+| `assets/props.js` | Scanned furniture and household props from Poly Haven |
+| `assets/surfaces.js` | Scanned floor, wall, brick, wood and grass materials from Poly Haven |
+| `assets/sky.js` | A real photographed sky and a daylit room for reflections |
+| `assets/house.js` | The house shell with its Cycles-baked lightmaps and sun masks |
+| `js/data.js` | Sticks, players, rigs, the track spline, pads, ramps, pick-ups, power-ups |
 | `js/audio.js` | Procedural WebAudio music and sound effects (no audio files) |
-| `js/engine.js` | Renderer, tone mapping, sky shader, lights, post chain, mesh toolkit |
-| `js/world.js` | The house and backyard: road, curbs, brick walls, rooms and every prop |
-| `js/vehicles.js` | Rigs, drivers and sticks from the Blender assets, with tinting |
-| `js/fx.js` | Instanced particles, confetti and shock rings |
-| `js/game.js` | Menus, input, race logic, computer racers, camera and HUD |
+| `js/engine.js` | Renderer, exposure, sky, sun, lightmap shading, post chain, mesh toolkit |
+| `js/world.js` | The house and yard, the turf track, goals, props and pick-ups |
+| `js/vehicles.js` | Rigs and players: paint, glass, chrome, jerseys, the stick pose and animation |
+| `js/fx.js` | Particles, confetti and rings |
+| `js/game.js` | Menus, input, race and lacrosse rules, computer racers, camera and HUD |
 
-Graphics: a stylized sky shader with drifting clouds and far mountains, soft sun shadows,
-image-based lighting, a filmic tone curve, MSAA and bloom on desktop. The static world is
-merged into about 120 draw batches so it stays quick on phones.
+### How the picture is made
 
-### Blender asset pipeline
+- **Scanned materials and furniture.** Floors, walls, brick, the fence, the lawn and 79
+  pieces of furniture are photogrammetry assets from [Poly Haven](https://polyhaven.com),
+  all CC0.
+- **Baked global illumination.** Blender's Cycles path tracer bakes the bounced light, sky
+  light and lamps into three lightmaps. The sun stays live so the rigs cast real shadows,
+  and baked sun masks keep it out of the rooms it cannot reach.
+- **A photographed sky** lights the yard and shows in every reflection. Rigs pick up the
+  light level of wherever they are standing.
+- **A camera model.** Exposure adapts between the dim hallway and the sunny yard, with a
+  filmic curve, bloom, a little vignette and grain on desktop.
+- **Limits.** The rigs and the player are procedural Blender models with physically based
+  paint, glass and chrome but no scanned detail, so up close they read as good scale
+  models, not photographs.
 
-The rigs, drivers and crosse are generated by `tools/blender_build.py`, a parametric
-Blender script that runs headless through the `bpy` pip module. `tools/blender_textures.py`
-bakes seamless albedo, normal and roughness sets with Cycles, and `tools/embed_textures.py`
-embeds the sets the game uses.
+### Asset pipeline
 
 ```sh
-pip install bpy
-./tools/optimize_models.sh     # models -> assets/models.js ; bakes -> assets/textures.js
+pip install bpy pillow numpy          # Blender as a Python module
+npm i @gltf-transform/cli             # mesh quantization and texture packing
+
+python3 tools/polyhaven.py --cache <dir> --gt <gltf-transform>   # props.js, surfaces.js, sky.js
+python3 tools/house_layout.py tools/track.json                   # where the furniture stands
+python3 tools/blender_house.py --track tools/track.json --models <dir> --hdri <sky.hdr> --out build/house --bake
+python3 tools/embed_house.py build/house                         # house.js
+python3 tools/blender_vehicles.py --out build/vehicles           # twelve SUVs
+python3 tools/blender_lax.py --out build/lax                     # player, stick, goal, gear
+python3 tools/embed_models.py build/vehicles build/lax --gltf-transform <gltf-transform>   # models.js
 ```
+
+## Credits
+
+- Furniture, surface scans and HDR skies: [Poly Haven](https://polyhaven.com), CC0.
+- three.js, MIT licence.
+- Vehicle names are used descriptively. This is a fan project with no affiliation to any
+  manufacturer, league, team or school.

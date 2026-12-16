@@ -1,7 +1,7 @@
 'use strict';
 /* ================================================================
    LAXFOO RACING — effects
-   Instanced particles (dust, sparks, flames), confetti and shock rings.
+   Soft instanced sprites (dust, tyre smoke, sparks), confetti and shock rings.
    Everything is pooled: nothing is allocated while racing.
    ================================================================ */
 const FX=(()=>{
@@ -9,7 +9,9 @@ const FX=(()=>{
 
   /* ---- puffs & sparks ---- */
   const N=FAST?140:(MOBILE?280:560);
-  const mesh=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1,1),new THREE.MeshBasicMaterial({transparent:true,opacity:0.9,depthWrite:false}),N);
+  // soft round sprites that always face the camera: dust, tyre smoke, chips of light
+  const SOFT=canvasTex(64,64,(c,w,h)=>{ c.clearRect(0,0,w,h); const g=c.createRadialGradient(w/2,h/2,0,w/2,h/2,w/2); g.addColorStop(0,"rgba(255,255,255,1)"); g.addColorStop(0.35,"rgba(255,255,255,0.72)"); g.addColorStop(1,"rgba(255,255,255,0)"); c.fillStyle=g; c.fillRect(0,0,w,h); });
+  const mesh=new THREE.InstancedMesh(new THREE.PlaneGeometry(2.6,2.6),unlit(new THREE.MeshBasicMaterial({map:SOFT,transparent:true,opacity:0.42,depthWrite:false}),1.0),N);
   mesh.frustumCulled=false; mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); mesh.renderOrder=5;
   for(let i=0;i<N;i++)mesh.setColorAt(i,col.set(0xffffff));
   mesh.count=0; scene.add(mesh);
@@ -25,14 +27,14 @@ const FX=(()=>{
         grow:o.grow||0,grav:o.grav===undefined?500:o.grav,drag:o.drag||0,color:o.color===undefined?0xffffff:o.color,floor:o.floor!==false});
     }
   }
-  const burst=(x,z,color,n=24)=>{ puff(x,14,z,{n,color,speed:250,up:200,size:3.4,life:0.6}); puff(x,14,z,{n:Math.ceil(n/3),color:0xffffff,speed:150,up:240,size:2.4,life:0.5}); };
-  const dust=(x,z,n=1,color=0xe6dccb)=>puff(x,4,z,{n,color,speed:26,up:34,size:4.2,life:0.55,grav:-30,grow:9,drag:2,jit:5});
-  const flame=(x,y,z,vx,vz,color=0xff8a1f)=>puff(x,y,z,{n:1,color,speed:22,up:18,size:5,life:0.32,grav:-40,grow:-8,vx,vz,floor:false});
-  const sparkle=(x,y,z,color=0xffe45c,n=1)=>puff(x,y,z,{n,color,speed:46,up:60,size:2.2,life:0.5,grav:60,jit:16,floor:false});
+  const burst=(x,z,color,n=24)=>{ puff(x,16,z,{n,color,speed:230,up:190,size:1.5,life:0.5}); };
+  const dust=(x,z,n=1,color=0xb9b09c)=>puff(x,3,z,{n,color,speed:22,up:22,size:3,life:0.55,grav:-20,grow:10,drag:2,jit:5});
+  const smoke=(x,z,color=0xbdbdb8)=>puff(x,3,z,{n:1,color,speed:10,up:12,size:2.6,life:0.5,grav:-16,grow:9,drag:2.4,jit:3});
+  const sparkle=(x,y,z,color=0xffe45c,n=1)=>puff(x,y,z,{n,color,speed:40,up:50,size:1.3,life:0.5,grav:60,jit:16,floor:false});
 
   /* ---- confetti ---- */
   const CN=FAST?60:(MOBILE?140:260);
-  const conf=new THREE.InstancedMesh(new THREE.PlaneGeometry(5,8),new THREE.MeshBasicMaterial({side:THREE.DoubleSide}),CN);
+  const conf=new THREE.InstancedMesh(new THREE.PlaneGeometry(5,8),unlit(new THREE.MeshBasicMaterial({side:THREE.DoubleSide}),1.0),CN);
   conf.frustumCulled=false; conf.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   for(let i=0;i<CN;i++)conf.setColorAt(i,col.set(0xffffff));
   conf.count=0; scene.add(conf);
@@ -48,12 +50,12 @@ const FX=(()=>{
   /* ---- shock rings ---- */
   const rings=[];
   for(let i=0;i<8;i++){
-    const m=new THREE.Mesh(new THREE.RingGeometry(0.8,1,44),new THREE.MeshBasicMaterial({transparent:true,side:THREE.DoubleSide,depthWrite:false}));
+    const m=new THREE.Mesh(new THREE.RingGeometry(0.9,1,56),unlit(new THREE.MeshBasicMaterial({transparent:true,side:THREE.DoubleSide,depthWrite:false}),1.1));
     m.rotation.x=-Math.PI/2; m.visible=false; m.renderOrder=4; scene.add(m); rings.push({m,t:0,max:1,r0:10,r1:100});
   }
   let ri=0;
   function ring(x,z,color=0xffffff,r1=110,life=0.45,y=3){
-    const r=rings[ri=(ri+1)%rings.length]; r.t=0; r.max=life; r.r0=14; r.r1=r1; r.m.material.color.set(color); r.m.position.set(x,y,z); r.m.visible=true;
+    const r=rings[ri=(ri+1)%rings.length]; r.t=0; r.max=life; r.r0=14; r.r1=r1; setUnlit(r.m.material,color); r.m.position.set(x,y,z); r.m.visible=true;
   }
 
   function update(dt){
@@ -67,7 +69,7 @@ const FX=(()=>{
     }
     for(const p of P){
       const u=p.t/p.max, s=Math.max(0.01,(p.size+p.grow*p.t)*(u<0.15?u/0.15:1-Math.pow((u-0.15)/0.85,2)));
-      dummy.position.set(p.x,p.y,p.z); dummy.rotation.set(0,0,0); dummy.scale.setScalar(s); dummy.updateMatrix();
+      dummy.position.set(p.x,p.y,p.z); dummy.quaternion.copy(camera.quaternion); dummy.scale.setScalar(s); dummy.updateMatrix();
       mesh.setMatrixAt(k,dummy.matrix); mesh.setColorAt(k,col.set(p.color)); k++;
     }
     mesh.count=k; mesh.instanceMatrix.needsUpdate=true; if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true;
@@ -90,9 +92,9 @@ const FX=(()=>{
     for(const r of rings){
       if(!r.m.visible)continue; r.t+=dt;
       if(r.t>=r.max){ r.m.visible=false; continue; }
-      const u=r.t/r.max; r.m.scale.setScalar(lerp(r.r0,r.r1,1-Math.pow(1-u,2))); r.m.material.opacity=0.85*(1-u);
+      const u=r.t/r.max; r.m.scale.setScalar(lerp(r.r0,r.r1,1-Math.pow(1-u,2))); r.m.material.opacity=0.6*(1-u);
     }
   }
   function clear(){ P.length=0; C.length=0; for(const r of rings)r.m.visible=false; mesh.count=0; conf.count=0; }
-  return {puff,burst,dust,flame,sparkle,confetti,ring,update,clear};
+  return {puff,burst,dust,smoke,sparkle,confetti,ring,update,clear};
 })();

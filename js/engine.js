@@ -1,498 +1,334 @@
 'use strict';
 /* ================================================================
-   LAXFOO RACING — rendering engine
-   Renderer, tone mapping, sky + image-based lighting, post-processing,
-   textures, materials and the small geometry toolkit the world uses.
+   LAXFOO RACING — renderer
+   Physically based: a real photographed sky lights the yard, a real
+   photographed room lights the rigs indoors, Cycles-baked lightmaps
+   light the house, and the sun is one real-time shadow-casting light.
+   Filmic (ACES) output with exposure that adapts indoors/outdoors.
    ================================================================ */
 
-// A colour-keeping filmic curve, injected as three's "Custom" tone-mapping operator so every
-// material (and the post chain) shares one look: rich saturation, soft highlights, a little punch.
-THREE.ShaderChunk.tonemapping_pars_fragment = THREE.ShaderChunk.tonemapping_pars_fragment.replace(
-  "vec3 CustomToneMapping( vec3 color ) { return color; }",
-  `vec3 CustomToneMapping( vec3 color ) {
-    color *= toneMappingExposure;
-    float l = dot( color, vec3( 0.2126, 0.7152, 0.0722 ) );
-    color = max( mix( vec3( l ), color, 1.2 ), 0.0 );
-    color = color * ( 1.0 + color / 9.0 ) / ( 1.0 + color );
-    color = mix( color, color * color * ( 3.0 - 2.0 * color ), 0.25 );
-    return clamp( color, 0.0, 1.0 );
-  }`);
+/* ---------------- SHADER PATCHES ---------------- */
+// Lightmaps are stored cube-root encoded (8 bits go a long way that way), and a lightmapped surface
+// already has its sky light baked in, so it must not also get diffuse light from the environment map.
+(function patchLightmaps(){
+  const C=THREE.ShaderChunk, a="vec3 lightMapIrradiance = lightMapTexel.rgb * lightMapIntensity;",
+        b="#if defined( USE_ENVMAP ) && defined( STANDARD ) && defined( ENVMAP_TYPE_CUBE_UV )";
+  const s=C.lights_fragment_maps;
+  if(s.includes(a)&&s.includes(b))
+    C.lights_fragment_maps=s.replace(a,"vec3 lightMapIrradiance = lightMapTexel.rgb * lightMapTexel.rgb * lightMapTexel.rgb * lightMapIntensity;")
+                            .replace(b,b+" && ! defined( USE_LIGHTMAP )");
+  else console.warn("lightmap shader patch did not apply");
+})();
+// The sun is the one real-time light. Two things keep it honest:
+//  * baked surfaces carry a "can I see the sun?" mask from the same Cycles bake, so sunlight never leaks
+//    into a room, however far away it is and whatever the shadow map covers (USE_SUNMASK);
+//  * everything else says what it gets where the shadow map does not reach: nothing (indoor furniture),
+//    everything (the yard), or a per-rig value that follows it through the doors (SUN_OUTSIDE / USE_SUNOUT).
+(function patchSun(){
+  const C=THREE.ShaderChunk;
+  // optional large-scale colour variation (mown stripes, worn patches) laid over a tiling surface, addressed like the floor lightmap
+  C.map_pars_fragment+="\n#ifdef USE_MACRO\n\tuniform sampler2D macroMap;\n#endif\n";
+  C.map_fragment+="\n#ifdef USE_MACRO\n\tdiffuseColor.rgb *= texture2D( macroMap, vLightMapUv ).rgb * 2.0;\n#endif\n";
+  C.lightmap_pars_fragment+="\n#ifdef USE_SUNMASK\n\tuniform sampler2D sunMask;\n#endif\n";
+  const a="getDirectionalLightInfo( directionalLight, geometry, directLight );";
+  const add=a+`
+		#ifdef USE_SUNMASK
+		directLight.color *= texture2D( sunMask, vLightMapUv ).g;
+		#endif
+		#if ! ( defined( USE_SHADOWMAP ) && ( UNROLLED_LOOP_INDEX < NUM_DIR_LIGHT_SHADOWS ) )
+		directLight.color *= SUN_OUTSIDE;
+		#endif`;
+  const g="float getShadow( sampler2D shadowMap, vec2 shadowMapSize, float shadowBias, float shadowRadius, vec4 shadowCoord ) {\n\t\tfloat shadow = 1.0;";
+  if(C.lights_fragment_begin.includes(a)&&C.shadowmap_pars_fragment.includes(g)){
+    C.lights_fragment_begin=C.lights_fragment_begin.replace(a,add);
+    C.shadowmap_pars_fragment="#ifdef USE_SUNOUT\n\tuniform float sunOut;\n#endif\n#ifndef SUN_OUTSIDE\n\t#define SUN_OUTSIDE 1.0\n#endif\n"+
+      C.shadowmap_pars_fragment.replace(g,g.replace("float shadow = 1.0;","float shadow = SUN_OUTSIDE;"));
+  } else console.warn("sun shader patch did not apply");
+})();
 
-const HIFI=!FAST&&!MOBILE&&!!window.POST;       // desktop tier: MSAA + bloom post chain, 4K shadows
+/* ---------------- ASSET QUEUE ---------------- */
+// every module queues its downloads/decodes here; game.js starts the queue and waits for it.
+const ASSETS={total:0,done:0,ready:false,cbs:[],tasks:[],failed:[]};
+function onAssetsReady(fn){ if(ASSETS.ready)fn(); else ASSETS.cbs.push(fn); }
+function assetTask(label,promise){
+  ASSETS.total++;
+  const p=Promise.resolve(promise).catch(e=>{ console.warn("asset failed:",label,e&&e.message||e); ASSETS.failed.push(label); return null; }).then(v=>{ ASSETS.done++; return v; });
+  ASSETS.tasks.push(p); return p;
+}
+function assetsGo(){
+  const finish=()=>{ if(ASSETS.ready)return; ASSETS.ready=true; for(const f of ASSETS.cbs.splice(0)){ try{f();}catch(e){console.error(e);} } };
+  Promise.all(ASSETS.tasks).then(finish); setTimeout(finish,60000);       // never leave the loading screen stuck
+}
+const _texLoader=new THREE.TextureLoader();
+function loadTex(uri,{srgb=false,repeat=true,flipY=true,mips=true}={}){
+  return new Promise((res,rej)=>_texLoader.load(uri,t=>{
+    t.colorSpace=srgb?THREE.SRGBColorSpace:THREE.NoColorSpace; t.flipY=flipY;
+    if(repeat)t.wrapS=t.wrapT=THREE.RepeatWrapping;
+    if(!mips){ t.generateMipmaps=false; t.minFilter=THREE.LinearFilter; }
+    t.anisotropy=ANISO; t.needsUpdate=true; res(t);
+  },undefined,rej));
+}
+const _gltfLoader=window.GLTFLoader?new GLTFLoader():null;
+function loadGLB(uri){ return new Promise((res,rej)=>_gltfLoader?_gltfLoader.load(uri,g=>res(g.scene),undefined,rej):rej(new Error("no GLTFLoader"))); }
+function loadHDR(uri){ return new Promise((res,rej)=>new RGBELoader().load(uri,res,undefined,rej)); }
+
+/* ---------------- RENDERER ---------------- */
+const HIFI=!FAST&&!MOBILE&&!!window.POST;       // desktop tier: MSAA HDR buffer + bloom + film pass, 4K shadows
+const LOWFX=FAST||MOBILE;                       // skip normal maps on props, lighter shadows
 const canvas=$("game");
-const renderer=new THREE.WebGLRenderer({canvas,antialias:!FAST,powerPreference:"high-performance"});
+const renderer=new THREE.WebGLRenderer({canvas,antialias:!HIFI&&!FAST,powerPreference:"high-performance"});
 renderer.setPixelRatio(FAST?0.6:Math.min(devicePixelRatio,MOBILE?1.5:2));
 renderer.setSize(innerWidth,innerHeight);
 renderer.shadowMap.enabled=!FAST;
 renderer.shadowMap.type=THREE.PCFSoftShadowMap;
 renderer.outputColorSpace=THREE.SRGBColorSpace;
-renderer.toneMapping=THREE.CustomToneMapping;
-renderer.toneMappingExposure=1.18;
-renderer.useLegacyLights=false;
+renderer.toneMapping=HIFI?THREE.NoToneMapping:THREE.ACESFilmicToneMapping;      // the desktop tier grades in its film pass instead (doing both would crush the picture)
+renderer.useLegacyLights=false;                 // lights in physical units: the sun's intensity is its irradiance
+const ANISO=FAST?1:Math.min(MOBILE?4:8,renderer.capabilities.getMaxAnisotropy());
+// exposure: the yard is ~8x brighter than the rooms, so the "camera" adapts like a real one
+const EXPO={cur:0.7,target:0.7,yard:0.7,room:3.0};
+renderer.toneMappingExposure=EXPO.cur;
 
-// Scene-linear colour that the tone curve above turns into exactly this on-screen colour,
-// so the sky and fog can be art-directed in plain hex.
-function screenColor(hex){
-  const tone=x=>{ x*=renderer.toneMappingExposure; x=x*(1+x/9)/(1+x); return x+(x*x*(3-2*x)-x)*0.25; };
-  const inv=y=>{ let a=0,b=3/renderer.toneMappingExposure; for(let i=0;i<40;i++){const m=(a+b)/2; if(tone(m)<y)a=m; else b=m;} return (a+b)/2; };
-  const c=new THREE.Color(hex), o=new THREE.Color(inv(c.r),inv(c.g),inv(c.b));
-  const l=0.2126*o.r+0.7152*o.g+0.0722*o.b; o.r=Math.max(0,l+(o.r-l)/1.2); o.g=Math.max(0,l+(o.g-l)/1.2); o.b=Math.max(0,l+(o.b-l)/1.2);   // undo the saturation lift
-  return o;
-}
 const scene=new THREE.Scene();
-const SKY={top:screenColor(0x1f6fff),mid:screenColor(0x63b8ff),bot:screenColor(0xe4f6ff),sun:new THREE.Color(1.0,0.93,0.76)};
-scene.fog=new THREE.Fog(screenColor(0xd6efff),3000,10500);
-
-const camera=new THREE.PerspectiveCamera(58,innerWidth/innerHeight,6,24000);
-camera.position.set(1600,900,3600);
+const camera=new THREE.PerspectiveCamera(56,innerWidth/innerHeight,5,26000);
+camera.position.set(1600,900,2500);
 const camLook=new THREE.Vector3(1600,0,1150);
+camera.lookAt(camLook);
 
-/* ---------------- LIGHTS ---------------- */
-const SUN_DIR=new THREE.Vector3(0.50,0.80,0.34).normalize();   // high, from the south-east
-const SUN_DIST=1500;
-const sun=new THREE.DirectionalLight(0xfff2d9,2.75);
-sun.castShadow=true;
-const SHADOW_RES=MOBILE?1024:(HIFI?4096:2048);
-sun.shadow.mapSize.set(SHADOW_RES,SHADOW_RES);
-sun.shadow.camera.left=-640; sun.shadow.camera.right=640;
-sun.shadow.camera.top=640; sun.shadow.camera.bottom=-640;
-sun.shadow.camera.near=100; sun.shadow.camera.far=3200;
-sun.shadow.bias=-0.0005; sun.shadow.normalBias=2.2;
+/* ---------------- SKY, SUN, IMAGE-BASED LIGHT ---------------- */
+const HOUSE=(window.LAXFOO_HOUSE||{});
+const HINFO=HOUSE.info||{sun:{dir:[0.3522,0.9001,0.2563],E:[4.77,4.88,5.21]},ceil:305,sReal:113,rooms:{},zones:[],lamps:{},props:[],lmA:{x0:-260,y0:-180,w:3720,h:2660},lmMax:1.5,lmGamma:3,pool:[2130,930,2460,1180]};
+const SUN_DIR=new THREE.Vector3().fromArray(HINFO.sun.dir).normalize();
+const SUN_E=Math.max(...HINFO.sun.E);
+const sun=new THREE.DirectionalLight(new THREE.Color(HINFO.sun.E[0]/SUN_E,HINFO.sun.E[1]/SUN_E,HINFO.sun.E[2]/SUN_E),SUN_E);
+const SHADOW_RES=MOBILE?2048:(HIFI?4096:2048), SHADOW_HALF=MOBILE?520:640;      // tight: baked masks cover everything beyond it
+if(!FAST){
+  sun.castShadow=true; sun.shadow.mapSize.set(SHADOW_RES,SHADOW_RES);
+  const c=sun.shadow.camera; c.left=-SHADOW_HALF;c.right=SHADOW_HALF;c.top=SHADOW_HALF;c.bottom=-SHADOW_HALF;c.near=100;c.far=3600;
+  sun.shadow.bias=-0.0006; sun.shadow.normalBias=1.6; sun.shadow.radius=2.2;
+}
 scene.add(sun); scene.add(sun.target);
-const hemi=new THREE.HemisphereLight(0xe6f1ff,0xd9e6b8,1.05); scene.add(hemi);
 function placeSun(x,z){
-  sun.position.set(x+SUN_DIR.x*SUN_DIST,SUN_DIR.y*SUN_DIST,z+SUN_DIR.z*SUN_DIST);
-  sun.target.position.set(x,0,z);
+  // snap to shadow texels so the shadow edges do not shimmer as the camera moves
+  const step=SHADOW_HALF*2/SHADOW_RES*4; x=Math.round(x/step)*step; z=Math.round(z/step)*step;
+  sun.target.position.set(x,0,z); sun.position.set(x+SUN_DIR.x*1900,SUN_DIR.y*1900,z+SUN_DIR.z*1900); sun.target.updateMatrixWorld();
 }
 placeSun(1600,1150);
 
-/* ---------------- SKY ---------------- */
-// gradient dome with a sun disc + glow; the same shader lights the scene through a PMREM capture
-function skyMaterial(c=SKY){
-  return new THREE.ShaderMaterial({
-    side:THREE.BackSide, depthWrite:false, fog:false,
-    uniforms:{top:{value:c.top},mid:{value:c.mid},bot:{value:c.bot},sunDir:{value:SUN_DIR},sunCol:{value:c.sun}},
-    vertexShader:"varying vec3 vDir; void main(){ vDir=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }",
-    fragmentShader:`uniform vec3 top; uniform vec3 mid; uniform vec3 bot; uniform vec3 sunDir; uniform vec3 sunCol; varying vec3 vDir;
-      void main(){
-        vec3 d=normalize(vDir);
-        vec3 c=mix(mid,top,smoothstep(0.02,0.7,d.y));
-        c=mix(c,bot,smoothstep(0.16,-0.04,d.y));
-        float s=max(dot(d,sunDir),0.0);
-        c+=sunCol*(pow(s,700.0)*7.0+pow(s,18.0)*0.28);
-        gl_FragColor=vec4(c,1.0);
-        #include <tonemapping_fragment>
-        #include <encodings_fragment>
-      }`,
-  });
+const ENV={out:null,room:null,avgOut:0.18,avgRoom:0.5};       // prefiltered radiance maps (the yard sky, a daylit room) and their mean brightness
+if(HINFO.sun.skyE)ENV.avgOut=(HINFO.sun.skyE[0]+HINFO.sun.skyE[1]+HINFO.sun.skyE[2])/3/Math.PI;
+// mean radiance of an equirect HDR as a floor would see it (cosine-weighted upper hemisphere)
+function hdrMean(t){
+  const im=t.image, d=im.data, w=im.width, h=im.height, half=t.type===THREE.HalfFloatType, f=half?THREE.DataUtils.fromHalfFloat:(v=>v);
+  let sum=0, wt=0;
+  for(let y=0;y<h/2;y+=4){
+    const el=(0.5-(y+0.5)/h)*Math.PI, k=Math.cos(el)*Math.sin(el);        // solid angle x cosine
+    for(let x=0;x<w;x+=4){ const i=(y*w+x)*4; sum+=(Math.min(f(d[i]),40)+Math.min(f(d[i+1]),40)+Math.min(f(d[i+2]),40))/3*k; wt+=k; }
+  }
+  return wt?sum/wt:0.5;
 }
-const skyDome=new THREE.Mesh(new THREE.SphereGeometry(11000,32,16),skyMaterial());
-skyDome.frustumCulled=false; skyDome.renderOrder=-10; skyDome.name="sky";
-scene.add(skyDome);
-{
-  const env=new THREE.Scene();
-  // the light the sky gives is kept soft and close to white so colours stay true in the shade
-  env.add(new THREE.Mesh(new THREE.SphereGeometry(100,32,16),skyMaterial({top:new THREE.Color(0.62,0.78,1.0),mid:new THREE.Color(0.95,0.98,1.05),bot:new THREE.Color(1.05,1.05,1.0),sun:SKY.sun})));
-  const g=new THREE.Mesh(new THREE.CircleGeometry(100,24),new THREE.MeshBasicMaterial({color:0xb9d68f}));
-  g.rotation.x=-Math.PI/2; g.position.y=-3; env.add(g);
-  const pmrem=new THREE.PMREMGenerator(renderer);
-  scene.environment=pmrem.fromScene(env,0.03).texture;
-  pmrem.dispose();
-}
+const SKYSRC=window.LAXFOO_SKY||{};
+const skyDome=new THREE.Mesh(new THREE.SphereGeometry(16000,48,24),new THREE.ShaderMaterial({
+  side:THREE.BackSide,depthWrite:false,fog:false,
+  uniforms:{map:{value:null},keep:{value:SKYSRC.backdropKeep||0.62},gain:{value:1}},
+  vertexShader:`varying vec3 vDir; void main(){ vDir=normalize(position); gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); gl_Position.z=gl_Position.w*0.99999; }`,
+  fragmentShader:`uniform sampler2D map; uniform float keep,gain; varying vec3 vDir;
+    void main(){
+      vec3 d=normalize(vDir);
+      float u=atan(d.z,d.x)*0.15915494+0.5, v=asin(clamp(d.y,-1.0,1.0))*0.31830989+0.5;
+      float t=clamp((1.0-v)/keep,0.0,0.999);
+      vec3 c=pow(texture2D(map,vec2(u,1.0-t)).rgb,vec3(2.2)); c=c/max(1.0-c,vec3(0.012));      // undo the Reinhard + gamma packing
+      gl_FragColor=vec4(c*gain,1.0);
+      #include <tonemapping_fragment>
+      #include <encodings_fragment>
+    }`}));
+skyDome.frustumCulled=false; skyDome.renderOrder=-10; scene.add(skyDome);
+scene.background=new THREE.Color(0x9db9d6);
+(function loadSky(){
+  const pm=new THREE.PMREMGenerator(renderer);
+  if(SKYSRC.env)assetTask("sky light",loadHDR(SKYSRC.env).then(t=>{ t.mapping=THREE.EquirectangularReflectionMapping; ENV.out=pm.fromEquirectangular(t).texture; t.dispose(); scene.environment=ENV.out; }));
+  if(SKYSRC.room)assetTask("room light",loadHDR(SKYSRC.room).then(t=>{ try{ ENV.avgRoom=hdrMean(t)||0.5; }catch(e){ console.warn(e); } t.mapping=THREE.EquirectangularReflectionMapping; ENV.room=pm.fromEquirectangular(t).texture; ENV.srcRoom=t; }));
+  if(SKYSRC.backdrop)assetTask("backdrop",loadTex(SKYSRC.backdrop,{repeat:false}).then(t=>{ t.wrapS=THREE.RepeatWrapping; t.minFilter=THREE.LinearFilter; t.generateMipmaps=false; t.needsUpdate=true; skyDome.material.uniforms.map.value=t; }));
+})();
 
-/* ---------------- POST-PROCESSING (desktop) ---------------- */
-// scene -> 4x MSAA half-float buffer -> bloom -> tone map + sRGB + vignette
-let composer=null;
-function makeComposer(){
-  const pr=renderer.getPixelRatio();
-  const rt=new THREE.WebGLRenderTarget(Math.floor(innerWidth*pr),Math.floor(innerHeight*pr),{type:THREE.HalfFloatType,samples:4,stencilBuffer:true});
-  const cp=new POST.EffectComposer(renderer,rt);
-  cp.addPass(new POST.RenderPass(scene,camera));
-  cp.addPass(new POST.UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),0.3,0.55,0.92));
-  cp.addPass(new POST.ShaderPass({
-    uniforms:{tDiffuse:{value:null},vig:{value:0.34}},
-    vertexShader:"varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }",
-    fragmentShader:"uniform sampler2D tDiffuse; uniform float vig; varying vec2 vUv; void main(){ gl_FragColor=texture2D(tDiffuse,vUv); vec2 d=vUv-0.5; gl_FragColor.rgb*=1.0-vig*smoothstep(0.18,0.62,dot(d,d));\n#include <tonemapping_fragment>\n#include <encodings_fragment>\n}",
-  }));
-  return cp;
+/* ---------------- LIGHTMAPS ---------------- */
+const LM_GAIN=1.22;                              // a little extra bounce and sky fill, the way a camera's shadow recovery reads a sunny day
+const LM={A:null,B:null,C:null,sunA:null,sunB:null,sunC:null,int:Math.PI*(HINFO.lmMax||1.5)*LM_GAIN,probe:null,sunProbe:null};
+const BLACK_TEX=new THREE.DataTexture(new Uint8Array([0,0,0,255]),1,1); BLACK_TEX.needsUpdate=true;
+const WHITE_TEX=new THREE.DataTexture(new Uint8Array([255,255,255,255]),1,1); WHITE_TEX.needsUpdate=true;
+(function loadLightmaps(){
+  const cpu=t=>{ const im=t.image, c=document.createElement("canvas"); c.width=im.width; c.height=im.height;
+    const g=c.getContext("2d",{willReadFrequently:true}); g.drawImage(im,0,0); return {w:c.width,h:c.height,data:g.getImageData(0,0,c.width,c.height).data}; };
+  for(const k of ["A","B","C"]){
+    const uri=HOUSE["lm"+k], sm=HOUSE["sun"+k];
+    if(uri)assetTask("lightmap "+k,loadTex(uri,{repeat:false,flipY:false,mips:false}).then(t=>{
+      t.channel=1; t.anisotropy=1; LM[k]=t;
+      if(k==="A")LM.probe=cpu(t);         // the floor map doubles as a light probe for anything that moves
+    }));
+    if(sm)assetTask("sun mask "+k,loadTex(sm,{repeat:false,flipY:false,mips:false}).then(t=>{
+      t.channel=1; t.anisotropy=1; LM["sun"+k]=t;
+      if(k==="A")LM.sunProbe=cpu(t);
+    }));
+  }
+})();
+const _lmUV=(x,z)=>{ const a=HINFO.lmA; return [clamp((x-a.x0)/a.w,0,0.9999),clamp((z-a.y0)/a.h,0,0.9999)]; };
+// baked light arriving at floor point (x,z): radiance a white surface would show (same units as the sky)
+function probeLight(x,z,out){
+  const p=LM.probe; if(!p){ if(out)out.setScalar(0.25); return 0.25; }
+  const [u,v]=_lmUV(x,z), i=(Math.floor(v*p.h)*p.w+Math.floor(u*p.w))*4, d=p.data, k=(HINFO.lmMax||1.5)*LM_GAIN;
+  const r=(d[i]/255)**3*k, g=(d[i+1]/255)**3*k, b=(d[i+2]/255)**3*k;
+  if(out)out.set(r,g,b);
+  return (r+g+b)/3;
 }
-if(HIFI){ try{composer=makeComposer();}catch(e){console.warn("post-processing unavailable:",e);composer=null;} }
-document.body.classList.toggle("post",!!composer);
+// can floor point (x,z) see the sun? 0..1 from the baked mask
+function probeSun(x,z){
+  const p=LM.sunProbe; if(!p)return roomAt(x,z)?0:1;
+  const [u,v]=_lmUV(x,z); return p.data[(Math.floor(v*p.h)*p.w+Math.floor(u*p.w))*4+1]/255;
+}
+// the light level around a spot (its own footprint is dark in the bake, so look at a ring around it)
+function probeAround(x,z,rad){
+  const v=[]; let sun=0;
+  for(let i=0;i<10;i++){ const a=i/10*TAU; v.push(probeLight(x+Math.cos(a)*rad,z+Math.sin(a)*rad)); sun+=probeSun(x+Math.cos(a)*rad,z+Math.sin(a)*rad)/10; }
+  v.sort((a,b)=>a-b); return {L:v[7],sun};
+}
+// light a material with the bake: lightmap k ("A" floor, "B" walls, "C" ceilings) + its sun mask
+function baked(m,k){
+  if(!LM[k])return m;
+  m.lightMap=LM[k]; m.lightMapIntensity=LM.int;
+  const mask=LM["sun"+k]||(k!=="C"&&!HOUSE.sunA?WHITE_TEX:BLACK_TEX);      // ceilings never see the sun; no masks at all = old bake
+  m.defines=Object.assign(m.defines||{},{USE_SUNMASK:""});
+  const macro=m.userData.macro||null; if(macro)m.defines.USE_MACRO="";
+  m.onBeforeCompile=sh=>{ sh.uniforms.sunMask={value:mask}; if(macro)sh.uniforms.macroMap={value:macro}; };
+  m.customProgramCacheKey=()=>"sunmask";
+  return m;
+}
+// what the sun gives a material where the shadow map does not reach: a number, or a {value} it shares with others
+function sunOutside(m,v){
+  if(typeof v==="number")m.defines=Object.assign(m.defines||{},{SUN_OUTSIDE:v.toFixed(3)});
+  else { m.defines=Object.assign(m.defines||{},{USE_SUNOUT:"",SUN_OUTSIDE:"sunOut"}); m.onBeforeCompile=sh=>{ sh.uniforms.sunOut=v; }; m.customProgramCacheKey=()=>"sunout"; }
+  return m;
+}
+// image-based light for something standing at a spot with baked light level L: the room panorama indoors, the sky outdoors
+function envFor(m,indoor,L,k=1){
+  m.envMap=indoor?(ENV.room||ENV.out):ENV.out;
+  m.envMapIntensity=clamp(L/(indoor?ENV.avgRoom:ENV.avgOut),0.08,2.2)*k;
+  return m;
+}
+// which room a plan point is in (null = the yard)
+const ROOM_LIST=Object.entries(HINFO.rooms||{}).map(([name,r])=>({name,x0:r.rect[0],y0:r.rect[1],x1:r.rect[2],y1:r.rect[3]}));
+function roomAt(x,z){ for(const r of ROOM_LIST)if(x>=r.x0&&x<r.x1&&z>=r.y0&&z<r.y1)return r.name; return null; }
+
+/* ---------------- POST: HDR buffer -> bloom -> film ---------------- */
+let composer=null, bloomPass=null, filmPass=null;
+const FilmShader={
+  uniforms:{tDiffuse:{value:null},exposure:{value:1},time:{value:0},grain:{value:0.016},vig:{value:0.15}},
+  vertexShader:`varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+  fragmentShader:`uniform sampler2D tDiffuse; uniform float exposure,time,grain,vig; varying vec2 vUv;
+    vec3 filmFit(vec3 v){ vec3 a=v*(v+0.0245786)-0.000090537; vec3 b=v*(0.983729*v+0.4329510)+0.238081; return a/b; }
+    vec3 filmAces(vec3 c){
+      const mat3 I=mat3(vec3(0.59719,0.07600,0.02840),vec3(0.35458,0.90834,0.13383),vec3(0.04823,0.01566,0.83777));
+      const mat3 O=mat3(vec3(1.60475,-0.10208,-0.00327),vec3(-0.53108,1.10813,-0.07276),vec3(-0.07367,-0.00605,1.07602));
+      c*=exposure/0.6; c=I*c; c=filmFit(c); c=O*c; return clamp(c,0.0,1.0);
+    }
+    void main(){
+      vec2 q=vUv-0.5;
+      vec3 c=texture2D(tDiffuse,vUv).rgb;
+      c*=1.0-vig*pow(length(q)*1.35,2.4);                               // lens vignette, in linear light
+      c=filmAces(c);
+      c=mix(c*12.92,1.055*pow(max(c,vec3(1e-5)),vec3(1.0/2.4))-0.055,step(0.0031308,c));
+      float n=fract(sin(dot(gl_FragCoord.xy+vec2(time*61.0,time*37.0),vec2(12.9898,78.233)))*43758.5453);
+      c+=(n-0.5)*grain;                                                 // a breath of sensor grain hides banding
+      gl_FragColor=vec4(c,1.0);
+    }`};
+function makeComposer(){
+  if(!HIFI)return;
+  const P=window.POST, pr=renderer.getPixelRatio(), w=Math.floor(innerWidth*pr), h=Math.floor(innerHeight*pr);
+  const rt=new THREE.WebGLRenderTarget(w,h,{type:THREE.HalfFloatType,samples:4,stencilBuffer:true});
+  composer=new P.EffectComposer(renderer,rt);
+  composer.addPass(new P.RenderPass(scene,camera));
+  bloomPass=new P.UnrealBloomPass(new THREE.Vector2(w/2,h/2),0.16,0.55,1.4); composer.addPass(bloomPass);
+  filmPass=new P.ShaderPass(FilmShader); filmPass.material.toneMapped=false; composer.addPass(filmPass);
+}
+makeComposer();
+let _lastT=performance.now();
 function renderFrame(){
+  const now=performance.now(), dt=Math.min(0.1,(now-_lastT)/1000); _lastT=now;
+  EXPO.cur+= (EXPO.target-EXPO.cur)*(1-Math.exp(-dt*2.6));
   skyDome.position.copy(camera.position);
-  if(composer)composer.render(); else renderer.render(scene,camera);
+  { const inv=0.6/EXPO.cur; for(const m of UNLIT)m.color.copy(m.userData.base).multiplyScalar(m.userData.k*inv); }
+  if(composer){
+    filmPass.uniforms.exposure.value=EXPO.cur; filmPass.uniforms.time.value=(now/1000)%100;
+    bloomPass.threshold=1.25/EXPO.cur;                    // bloom what will clip after exposure, wherever we are
+    composer.render();
+  } else { renderer.toneMappingExposure=EXPO.cur; renderer.render(scene,camera); }
 }
 function onResize(){
   renderer.setSize(innerWidth,innerHeight);
-  if(composer){ const pr=renderer.getPixelRatio(); composer.setSize(Math.floor(innerWidth*pr),Math.floor(innerHeight*pr)); }
   camera.aspect=innerWidth/innerHeight;
+  camera.fov=camera.aspect<1?70:56;                       // portrait phones get a wider lens
   camera.updateProjectionMatrix();
-  document.body.classList.toggle("portrait",TOUCH&&innerHeight>innerWidth);
+  if(composer){ const pr=renderer.getPixelRatio(); composer.setSize(innerWidth,innerHeight); bloomPass.resolution.set(innerWidth*pr/2,innerHeight*pr/2); }
 }
-addEventListener("resize",onResize);
-addEventListener("orientationchange",()=>{setTimeout(onResize,250);});
-if(window.visualViewport)visualViewport.addEventListener("resize",onResize);
-document.body.classList.toggle("portrait",TOUCH&&innerHeight>innerWidth);
+addEventListener("resize",onResize); addEventListener("orientationchange",()=>setTimeout(onResize,250));
+onResize();
 
-/* ---------------- PROCEDURAL TEXTURES ---------------- */
-function canvasTex(size,draw){
-  const cv=document.createElement("canvas");cv.width=cv.height=size;
-  const c=cv.getContext("2d"); draw(c,size);
-  const t=new THREE.CanvasTexture(cv);
-  t.wrapS=t.wrapT=THREE.RepeatWrapping;
-  t.colorSpace=THREE.SRGBColorSpace;
-  t.anisotropy=renderer.capabilities.getMaxAnisotropy();
-  return t;
-}
-function noise(c,s,n,col,a0,a1){
-  for(let i=0;i<n;i++){c.fillStyle=col;c.globalAlpha=rnd(a0,a1);
-    c.fillRect(Math.random()*s,Math.random()*s,rnd(1,3),rnd(1,3));}
-  c.globalAlpha=1;
-}
-const TEX={
-  wood:canvasTex(256,(c,s)=>{
-    c.fillStyle="#a97a4c";c.fillRect(0,0,s,s);
-    for(let y=0;y<s;y+=32){
-      c.fillStyle=`hsl(${rnd(26,32)},${rnd(38,48)}%,${rnd(44,54)}%)`;
-      c.fillRect(0,y,s,32);
-      c.fillStyle="rgba(60,35,15,.55)";c.fillRect(0,y,s,2);
-      c.fillStyle="rgba(60,35,15,.5)";c.fillRect(rnd(0,s),y+2,2,30);
-      for(let g=0;g<6;g++){c.strokeStyle=`rgba(80,50,25,${rnd(.08,.2)})`;c.lineWidth=1;
-        c.beginPath();const yy=y+rnd(4,28);c.moveTo(0,yy);
-        for(let x=0;x<=s;x+=32)c.lineTo(x,yy+rnd(-2,2));c.stroke();}
-    }
-  }),
-  tile:canvasTex(256,(c,s)=>{
-    for(let y=0;y<2;y++)for(let x=0;x<2;x++){
-      c.fillStyle=(x+y)%2?"#d9d0be":"#e9e2d3";c.fillRect(x*128,y*128,128,128);}
-    c.strokeStyle="#a29882";c.lineWidth=4;
-    for(let i=0;i<=2;i++){c.beginPath();c.moveTo(i*128,0);c.lineTo(i*128,s);c.stroke();
-      c.beginPath();c.moveTo(0,i*128);c.lineTo(s,i*128);c.stroke();}
-    noise(c,s,300,"#00000022",0.05,0.15);
-  }),
-  bathTile:canvasTex(256,(c,s)=>{
-    for(let y=0;y<4;y++)for(let x=0;x<4;x++){
-      c.fillStyle=(x+y)%2?"#cfe3e8":"#e2eff2";c.fillRect(x*64,y*64,64,64);}
-    c.strokeStyle="#9fb6bc";c.lineWidth=2;
-    for(let i=0;i<=4;i++){c.beginPath();c.moveTo(i*64,0);c.lineTo(i*64,s);c.stroke();
-      c.beginPath();c.moveTo(0,i*64);c.lineTo(s,i*64);c.stroke();}
-  }),
-  grass:canvasTex(256,(c,s)=>{
-    c.fillStyle="#4d8040";c.fillRect(0,0,s,s);
-    for(let i=0;i<2600;i++){
-      c.fillStyle=`hsl(${rnd(90,130)},${rnd(30,52)}%,${rnd(26,44)}%)`;
-      c.fillRect(Math.random()*s,Math.random()*s,2,rnd(2,5));}
-  }),
-  concrete:canvasTex(256,(c,s)=>{
-    c.fillStyle="#9aa0a4";c.fillRect(0,0,s,s);
-    noise(c,s,2200,"#ffffff",0.03,0.09);noise(c,s,2200,"#000000",0.03,0.10);
-    c.strokeStyle="rgba(60,60,60,.25)";c.lineWidth=1.5;
-    c.beginPath();c.moveTo(0,128);c.lineTo(s,128);c.stroke();
-    c.beginPath();c.moveTo(128,0);c.lineTo(128,s);c.stroke();
-  }),
-  carpet:canvasTex(256,(c,s)=>{
-    c.fillStyle="#b7a7cf";c.fillRect(0,0,s,s);
-    noise(c,s,3600,"#ffffff",0.03,0.08);noise(c,s,3200,"#5d4a78",0.04,0.10);
-  }),
-  stone:canvasTex(256,(c,s)=>{
-    c.fillStyle="#a89a88";c.fillRect(0,0,s,s);
-    for(let y=0;y<2;y++)for(let x=0;x<2;x++){
-      c.fillStyle=`hsl(${rnd(28,40)},${rnd(10,18)}%,${rnd(58,68)}%)`;
-      c.fillRect(x*128+3,y*128+3,122,122);}
-    noise(c,s,1200,"#00000033",0.05,0.12);
-  }),
-  water:canvasTex(256,(c,s)=>{
-    c.fillStyle="#2f9fd8";c.fillRect(0,0,s,s);
-    for(let i=0;i<26;i++){
-      c.strokeStyle=`rgba(220,245,255,${rnd(.15,.4)})`;c.lineWidth=rnd(1.5,3.5);
-      c.beginPath();
-      const x=rnd(0,s),y=rnd(0,s),r=rnd(8,30);
-      c.arc(x,y,r,rnd(0,TAU),rnd(0,TAU));c.stroke();}
-  }),
-  drywall:canvasTex(128,(c,s)=>{
-    c.fillStyle="#ece6d8";c.fillRect(0,0,s,s);
-    noise(c,s,500,"#00000011",0.04,0.09);
-    c.fillStyle="#d8d0bd";c.fillRect(0,s-26,s,26);        // wainscot band
-    c.fillStyle="#b8ad94";c.fillRect(0,s-26,s,3);
-    c.fillStyle="#8a7c60";c.fillRect(0,s-7,s,7);          // baseboard
-  }),
-  fenceTex:canvasTex(128,(c,s)=>{
-    c.fillStyle="#8c7150";c.fillRect(0,0,s,s);
-    for(let x=0;x<s;x+=22){
-      c.fillStyle=`hsl(28,${rnd(24,32)}%,${rnd(38,48)}%)`;
-      c.fillRect(x,0,20,s);
-      c.fillStyle="rgba(40,25,10,.5)";c.fillRect(x+20,0,2,s);
-    }
-    noise(c,s,700,"#00000022",0.05,0.12);
-  }),
-  rug:canvasTex(512,(c,s)=>{
-    c.fillStyle="#7b3f22";c.fillRect(0,0,s,s);
-    c.fillStyle="#a0522d";c.fillRect(30,30,s-60,s-60);
-    c.fillStyle="#7b3f22";c.fillRect(60,60,s-120,s-120);
-    c.fillStyle="#c17b4a";c.fillRect(72,72,s-144,s-144);
-    c.save();c.translate(s/2,s/2);c.rotate(Math.PI/4);
-    c.fillStyle="#7b3f22";c.fillRect(-70,-70,140,140);
-    c.fillStyle="#e0b089";c.fillRect(-40,-40,80,80);c.restore();
-    noise(c,s,3000,"#00000022",0.04,0.1);
-  }),
-  arrow:canvasTex(128,(c,s)=>{
-    c.clearRect(0,0,s,s);
-    c.fillStyle="#ffe082";
-    for(let i=0;i<2;i++){
-      c.beginPath();
-      c.moveTo(20,20+i*10-6); c.lineTo(64,52+i*10); c.lineTo(108,20+i*10-6);
-      c.lineTo(108,38+i*10-6); c.lineTo(64,70+i*10); c.lineTo(20,38+i*10-6);
-      c.closePath();c.fill();
-    }
-  }),
-  net:canvasTex(128,(c,s)=>{
-    c.clearRect(0,0,s,s);
-    c.strokeStyle="rgba(245,245,240,.95)";c.lineWidth=3;
-    for(let i=-4;i<9;i++){
-      c.beginPath();c.moveTo(i*24,0);c.lineTo(i*24+64,s);c.stroke();
-      c.beginPath();c.moveTo(i*24,0);c.lineTo(i*24-64,s);c.stroke();
-    }
-  }),
-};
-TEX.arrow.colorSpace=THREE.SRGBColorSpace;
-// a canvas texture that is not square (signs, banners)
-function canvasTexWH(w,h,draw){
-  const cv=document.createElement("canvas");cv.width=w;cv.height=h;
-  const c=cv.getContext("2d"); draw(c,w,h);
-  const t=new THREE.CanvasTexture(cv);
-  t.colorSpace=THREE.SRGBColorSpace; t.anisotropy=renderer.capabilities.getMaxAnisotropy();
-  return t;
-}
-const FONT_3D='900 %px "Arial Black","Arial Rounded MT Bold",Arial,sans-serif';
-// chunky outlined lettering for in-world signs
-function signTex(text,{w=512,h=128,bg="#10244d",fg="#ffffff",stroke="#0b1533",size=84}={}){
-  return canvasTexWH(w,h,(c)=>{
-    c.fillStyle=bg; c.fillRect(0,0,w,h);
-    c.font=FONT_3D.replace("%",size); c.textAlign="center"; c.textBaseline="middle";
-    let fs=size; while(c.measureText(text).width>w*0.9&&fs>20){fs-=4;c.font=FONT_3D.replace("%",fs);}
-    c.lineJoin="round"; c.lineWidth=Math.max(6,fs*0.16); c.strokeStyle=stroke; c.strokeText(text,w/2,h/2+4);
-    c.fillStyle=fg; c.fillText(text,w/2,h/2+4);
-  });
-}
-Object.assign(TEX,{
-  // two-tone kitchen tiles (2x2 per repeat)
-  kitchen:canvasTex(128,(c,s)=>{
-    for(let y=0;y<2;y++)for(let x=0;x<2;x++){c.fillStyle=(x+y)%2?"#8fd4ff":"#fffaf0";c.fillRect(x*64,y*64,64,64);}
-    c.strokeStyle="rgba(40,70,110,.28)";c.lineWidth=3;c.strokeRect(0,0,64,64);c.strokeRect(64,0,64,64);c.strokeRect(0,64,64,64);c.strokeRect(64,64,64,64);
-  }),
-  // mown-lawn stripes
-  lawn:canvasTex(256,(c,s)=>{
-    c.fillStyle="#8ada5c";c.fillRect(0,0,s,s); c.fillStyle="#7ccf52";c.fillRect(0,0,s/2,s);
-    for(let i=0;i<2600;i++){c.fillStyle=`rgba(${Math.random()<.5?"60,150,50":"215,255,170"},${rnd(.05,.14)})`;c.fillRect(Math.random()*s,Math.random()*s,2,rnd(3,7));}
-  }),
-  // boost-pad chevrons (scrolls)
-  boost:canvasTex(128,(c,s)=>{
-    c.fillStyle="#ff7a1a";c.fillRect(0,0,s,s);
-    c.fillStyle="#ffe45c";
-    for(let i=0;i<2;i++){const y=i*64; c.beginPath(); c.moveTo(8,y+50); c.lineTo(64,y+8); c.lineTo(120,y+50); c.lineTo(120,y+62); c.lineTo(64,y+30); c.lineTo(8,y+62); c.closePath(); c.fill();}
-  }),
-  // item-box faces: a bright panel with a rounded border (tinted by the box's cycling colour)
-  itemFace:canvasTex(128,(c,s)=>{
-    const g=c.createLinearGradient(0,0,s,s);g.addColorStop(0,"#ffffff");g.addColorStop(1,"#c9d4ea");c.fillStyle=g;c.fillRect(0,0,s,s);
-    c.strokeStyle="#ffffff";c.lineWidth=12;c.strokeRect(6,6,s-12,s-12);
-    c.fillStyle="rgba(255,255,255,.85)";for(const [x,y] of [[26,26],[102,26],[26,102],[102,102]]){c.beginPath();c.arc(x,y,5,0,TAU);c.fill();}
-  }),
-  // white "?" for the item boxes (emissive map)
-  qmark:canvasTex(128,(c,s)=>{
-    c.fillStyle="#000";c.fillRect(0,0,s,s);
-    c.font=FONT_3D.replace("%",104);c.textAlign="center";c.textBaseline="middle";
-    c.lineJoin="round";c.lineWidth=10;c.strokeStyle="#fff";c.fillStyle="#fff";c.fillText("?",s/2,s/2+8);
-  }),
-  // yellow chevron board
-  chevron:canvasTex(128,(c,s)=>{
-    c.fillStyle="#ffd23f";c.fillRect(0,0,s,s); c.fillStyle="#14181f";
-    for(let i=0;i<2;i++){const x=i*58+6; c.beginPath(); c.moveTo(x,14); c.lineTo(x+26,14); c.lineTo(x+56,64); c.lineTo(x+26,114); c.lineTo(x,114); c.lineTo(x+30,64); c.closePath(); c.fill();}
-    c.strokeStyle="#14181f";c.lineWidth=8;c.strokeRect(0,0,s,s);
-  }),
-  // start/finish chequers
-  checker:canvasTex(64,(c,s)=>{for(let y=0;y<8;y++)for(let x=0;x<8;x++){c.fillStyle=(x+y)%2?"#14181f":"#ffffff";c.fillRect(x*8,y*8,8,8);}}),
-  // pool caustics (two layers scroll against each other)
-  caustics:canvasTex(256,(c,s)=>{
-    c.fillStyle="#2fb6ff";c.fillRect(0,0,s,s);
-    c.strokeStyle="rgba(255,255,255,.55)";c.lineWidth=3;c.lineCap="round";
-    for(let i=0;i<70;i++){const x=Math.random()*s,y=Math.random()*s,r=rnd(10,26);c.beginPath();c.arc(x,y,r,rnd(0,TAU),rnd(0,TAU));c.stroke();}
-  }),
-  // cardboard
-  cardboard:canvasTex(128,(c,s)=>{
-    c.fillStyle="#c99a5b";c.fillRect(0,0,s,s);
-    for(let x=0;x<s;x+=6){c.fillStyle=`rgba(90,55,20,${rnd(.04,.12)})`;c.fillRect(x,0,2,s);}
-  }),
-});
-// wallpaper per room: v runs floor -> ceiling, with a baseboard and a chair rail
-function wallpaper(base,accent,motif){
-  const t=canvasTexWH(256,512,(c,w,h)=>{
-    c.fillStyle=base;c.fillRect(0,0,w,h);
-    c.fillStyle=accent;
-    if(motif==="stripes"){ c.globalAlpha=.28; for(let x=0;x<w;x+=64)c.fillRect(x,0,32,h*0.62); c.globalAlpha=1; }
-    else if(motif==="dots"){ c.globalAlpha=.5; for(let y=20;y<h*0.6;y+=56)for(let x=(y/56%2)*32+16;x<w;x+=64){c.beginPath();c.arc(x,y,7,0,TAU);c.fill();} c.globalAlpha=1; }
-    else if(motif==="stars"){ c.globalAlpha=.85; for(let i=0;i<16;i++){const x=(i%4)*64+rnd(14,50),y=Math.floor(i/4)*72+rnd(14,54),r=rnd(7,12);c.beginPath();for(let k=0;k<10;k++){const a=k/10*TAU-Math.PI/2,rr=k%2?r*.45:r;c.lineTo(x+Math.cos(a)*rr,y+Math.sin(a)*rr);}c.closePath();c.fill();} c.globalAlpha=1; }
-    else if(motif==="peg"){ c.globalAlpha=.35; for(let y=14;y<h*0.6;y+=28)for(let x=14;x<w;x+=28){c.beginPath();c.arc(x,y,3,0,TAU);c.fill();} c.globalAlpha=1; }
-    else if(motif==="tiles"){ c.globalAlpha=.5; c.lineWidth=3; c.strokeStyle=accent; for(let y=0;y<h*0.62;y+=64)for(let x=0;x<w;x+=64)c.strokeRect(x,y,64,64); c.globalAlpha=1; }
-    // wainscot + chair rail + baseboard (bottom of the wall = bottom of the canvas)
-    c.fillStyle="rgba(255,255,255,.55)";c.fillRect(0,h*0.62,w,h*0.38);
-    c.fillStyle="#ffffff";c.fillRect(0,h*0.62,w,10);
-    c.fillStyle="#f3f5f8";c.fillRect(0,h-30,w,30);
-    c.fillStyle="rgba(20,40,80,.18)";c.fillRect(0,h-32,w,3);
-  });
-  t.wrapS=THREE.RepeatWrapping; t.wrapT=THREE.ClampToEdgeWrapping;
-  return t;
-}
-
-/* ---------------- BAKED PBR TEXTURE SETS (Blender/Cycles, see tools/blender_textures.py) ---------------- */
+/* ---------------- SURFACES (scanned PBR sets) ---------------- */
 const TSET={};
-const PENDING_CLONES=new Map();   // source texture uuid -> repeat-clones waiting for its image
-(function loadTextureSets(){
-  if(!window.LAXFOO_TEX||!window.LAXFOO_TEX.sets)return;
-  const tl=new THREE.TextureLoader();
-  const aniso=renderer.capabilities.getMaxAnisotropy();
-  for(const [name,src] of Object.entries(window.LAXFOO_TEX.sets)){
-    const set={};
-    for(const k of ["albedo","normal","rough"]){
-      if(!src[k])continue;
-      const t=tl.load(src[k],tex=>{
-        for(const c of PENDING_CLONES.get(tex.uuid)||[])c.needsUpdate=true;
-        PENDING_CLONES.delete(tex.uuid);
-      });
-      t.wrapS=t.wrapT=THREE.RepeatWrapping; t.anisotropy=aniso;
-      t.colorSpace=k==="albedo"?THREE.SRGBColorSpace:THREE.NoColorSpace;
-      set[k]=t;
-    }
-    TSET[name]=set;
+(function loadSurfaces(){
+  const sets=(window.LAXFOO_TEX||{sets:{}}).sets;
+  for(const [name,s] of Object.entries(sets)){
+    TSET[name]={};
+    if(s.map)assetTask("surface "+name,loadTex(s.map,{srgb:true}).then(t=>{TSET[name].map=t;}));
+    if(s.normal&&!FAST)assetTask("surface "+name,loadTex(s.normal).then(t=>{TSET[name].normal=t;}));
+    if(s.rough&&!FAST)assetTask("surface "+name,loadTex(s.rough).then(t=>{TSET[name].rough=t;}));
   }
 })();
-// a repeat-scaled copy of a set texture (shares the decoded image; uploads once it has arrived)
-function texRepeat(t,rx,ry){
-  const c=t.clone(); c.repeat.set(rx,ry);
-  if(!t.image){
-    c.version=0;
-    if(!PENDING_CLONES.has(t.uuid))PENDING_CLONES.set(t.uuid,[]);
-    PENDING_CLONES.get(t.uuid).push(c);
-  }
-  return c;
-}
-// MeshStandardMaterial from a baked set: albedo * color, tangent normal map, roughness map.
-// Falls back to the procedural canvas texture (or flat colour) when the set is missing.
-function pbr(name,rx,ry,o={},fallbackMap=null){
-  const set=TSET[name];
-  const ns=o.normalScale??1, mo=Object.assign({roughness:1,metalness:0},o); delete mo.normalScale;
-  if(!set){
-    if(fallbackMap){mo.map=fallbackMap.clone();mo.map.needsUpdate=true;mo.map.repeat.set(rx,ry);}
-    if(mo.roughness===1)mo.roughness=.9;
-    return new THREE.MeshStandardMaterial(mo);
-  }
-  if(set.albedo)mo.map=texRepeat(set.albedo,rx,ry);
-  if(set.normal){mo.normalMap=texRepeat(set.normal,rx,ry);mo.normalScale=new THREE.Vector2(ns,ns);}
-  if(set.rough)mo.roughnessMap=texRepeat(set.rough,rx,ry);
-  return new THREE.MeshStandardMaterial(mo);
-}
-// dress an existing (glTF) material with a detail set, keeping its colour / metalness / clearcoat
-function detail(m,name,rep,ns=0.6,withRough=true){
-  const set=TSET[name]; if(!set)return;
-  if(set.normal){m.normalMap=texRepeat(set.normal,rep,rep);m.normalScale=new THREE.Vector2(ns,ns);}
-  if(withRough&&set.rough)m.roughnessMap=texRepeat(set.rough,rep,rep);
-  m.needsUpdate=true;
+// repeat-clone of a loaded texture (call after assets are ready)
+function texRep(t,rx,ry){ if(!t)return null; const c=t.clone(); c.repeat.set(rx,ry===undefined?rx:ry); c.needsUpdate=true; return c; }
+// a material from a scanned set. o: color, rough, metal, ns (normal strength), rep ([x,y] repeat; omit when UVs are already in tiles),
+// lm ("A"|"B"|"C" lightmap), room (true: light it with the room environment), vcol, side
+function surf(name,o={}){
+  const t=TSET[name]||{}, rp=o.rep?(Array.isArray(o.rep)?o.rep:[o.rep,o.rep]):null;
+  const pick=x=>x?(rp?texRep(x,rp[0],rp[1]):x):null;
+  const m=new THREE.MeshStandardMaterial({color:o.color===undefined?0xffffff:o.color,roughness:o.rough===undefined?1:o.rough,metalness:o.metal||0});
+  m.map=pick(t.map); if(t.normal){ m.normalMap=pick(t.normal); m.normalScale.setScalar(o.ns===undefined?1:o.ns); }
+  if(t.rough){ m.roughnessMap=pick(t.rough); }
+  if(o.macro)m.userData.macro=o.macro;
+  if(o.lm)baked(m,o.lm);
+  if(o.room&&ENV.room){ m.envMap=ENV.room; m.envMapIntensity=o.env===undefined?0.5:o.env; } else if(o.env!==undefined)m.envMapIntensity=o.env;
+  if(o.vcol)m.vertexColors=true; if(o.side)m.side=o.side;
+  m.name=name; return m;
 }
 
-/* ---------------- MATERIAL HELPERS ---------------- */
-const MAT={
-  paint:c=>new THREE.MeshStandardMaterial({color:c,metalness:.5,roughness:.32}),
-  matte:c=>new THREE.MeshStandardMaterial({color:c,metalness:.05,roughness:.9}),
-  metal:c=>new THREE.MeshStandardMaterial({color:c,metalness:.85,roughness:.3}),
-  glass:()=>new THREE.MeshStandardMaterial({color:0x1c2b3a,metalness:.9,roughness:.08,transparent:true,opacity:.6}),
-  tire:new THREE.MeshStandardMaterial({color:0x16181c,roughness:.95}),
-  rim:new THREE.MeshStandardMaterial({color:0xc2c9d1,metalness:.85,roughness:.28}),
-  chrome:new THREE.MeshStandardMaterial({color:0xdfe4e8,metalness:.95,roughness:.15}),
-  emis:(c,i)=>new THREE.MeshStandardMaterial({color:c,emissive:c,emissiveIntensity:i??1.4,roughness:.5}),
-};
-function box(w,h,d,mat,x,y,z,cast=true){
-  const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat);
-  m.position.set(x,y,z);m.castShadow=cast;m.receiveShadow=true;return m;
+/* ---------------- SMALL TOOLKIT ---------------- */
+function canvasTex(w,h,draw,{srgb=true}={}){
+  const c=document.createElement("canvas"); c.width=w; c.height=h; draw(c.getContext("2d"),w,h);
+  const t=new THREE.CanvasTexture(c); t.colorSpace=srgb?THREE.SRGBColorSpace:THREE.NoColorSpace; t.anisotropy=ANISO; return t;
 }
-function cyl(rt,rb,h,mat,x,y,z,seg=18){
-  const m=new THREE.Mesh(new THREE.CylinderGeometry(rt,rb,h,seg),mat);
-  m.position.set(x,y,z);m.castShadow=true;m.receiveShadow=true;return m;
-}
-function sph(r,mat,x,y,z,seg=18){
-  const m=new THREE.Mesh(new THREE.SphereGeometry(r,seg,seg),mat);
-  m.position.set(x,y,z);m.castShadow=true;return m;
-}
-
-/* ---------------- GEOMETRY + MATERIAL TOOLKIT ---------------- */
-// cached flat-colour materials (shared so the static world can be merged per material)
 const _mats=new Map();
-function M(color,rough=0.62,metal=0,extra){
+function M(color,rough=0.6,metal=0,extra){
   const key=color+"|"+rough+"|"+metal+"|"+(extra?JSON.stringify(extra):"");
-  let m=_mats.get(key);
-  if(!m){ m=new THREE.MeshStandardMaterial(Object.assign({color,roughness:rough,metalness:metal},extra||{})); _mats.set(key,m); }
+  let m=_mats.get(key); if(!m){ m=new THREE.MeshStandardMaterial(Object.assign({color,roughness:rough,metalness:metal},extra||{})); _mats.set(key,m); }
   return m;
 }
-const glow=(color,k=1.6)=>M(color,0.5,0,{emissive:color,emissiveIntensity:k});
+// Unlit things (sparks, glow rings, lock-on markers) are authored in screen brightness. The scene is HDR and the
+// exposure swings 4x between yard and rooms, so they are re-scaled every frame to stay where they were authored.
+const UNLIT=new Set();
+function unlit(m,k=1){ m.userData.base=m.color.clone(); m.userData.k=k; UNLIT.add(m); return m; }
+function setUnlit(m,color,k){ if(color!==undefined&&color!==null)m.userData.base.set(color); if(k!==undefined)m.userData.k=k; }
+const unlitFree=m=>{ UNLIT.delete(m); m.dispose(); };
+const glow=(color,k=1.6)=>unlit(new THREE.MeshBasicMaterial({color}),k);
 const _geos=new Map();
 function GEO(key,make){ let g=_geos.get(key); if(!g){g=make();_geos.set(key,g);} return g; }
-// a box with rounded edges and corners: footprint w (x) by d (z), h tall, sitting on y=0
-function rboxGeo(w,h,d,r){
-  r=Math.max(0.2,Math.min(r,w/2-0.05,d/2-0.05,h/2-0.05));
-  const iw=w-2*r, id=d-2*r, cr=Math.min(r,iw/2,id/2)*0.98, x=-iw/2, y=-id/2;
-  const s=new THREE.Shape();
-  s.moveTo(x+cr,y); s.lineTo(x+iw-cr,y); s.quadraticCurveTo(x+iw,y,x+iw,y+cr);
-  s.lineTo(x+iw,y+id-cr); s.quadraticCurveTo(x+iw,y+id,x+iw-cr,y+id);
-  s.lineTo(x+cr,y+id); s.quadraticCurveTo(x,y+id,x,y+id-cr);
-  s.lineTo(x,y+cr); s.quadraticCurveTo(x,y,x+cr,y);
-  const g=new THREE.ExtrudeGeometry(s,{depth:Math.max(0.01,h-2*r),bevelEnabled:true,bevelThickness:r,bevelSize:r,bevelSegments:3,curveSegments:3});
-  g.rotateX(-Math.PI/2); g.translate(0,r,0);
-  return g;
-}
-function mk(geo,mat,x=0,y=0,z=0){
-  const m=new THREE.Mesh(geo,typeof mat==="number"?M(mat):mat);
-  m.position.set(x,y,z); m.castShadow=true; m.receiveShadow=true; return m;
-}
-// y is always the BOTTOM of the shape for these helpers
-const rbox=(w,h,d,mat,x=0,y=0,z=0,r)=>mk(GEO(`rb|${w}|${h}|${d}|${r}`,()=>rboxGeo(w,h,d,r===undefined?Math.min(w,h,d)*0.18:r)),mat,x,y,z);
-const tube=(rt,rb,h,mat,x=0,y=0,z=0,seg=16)=>mk(GEO(`cy|${rt}|${rb}|${h}|${seg}`,()=>{const g=new THREE.CylinderGeometry(rt,rb,h,seg);g.translate(0,h/2,0);return g;}),mat,x,y,z);
-const orb=(r,mat,x=0,y=0,z=0,seg=16)=>mk(GEO(`sp|${r}|${seg}`,()=>new THREE.SphereGeometry(r,seg,Math.max(8,Math.round(seg*0.75)))),mat,x,y+r,z);
-const spike=(r,h,mat,x=0,y=0,z=0,seg=14)=>mk(GEO(`co|${r}|${h}|${seg}`,()=>{const g=new THREE.ConeGeometry(r,h,seg);g.translate(0,h/2,0);return g;}),mat,x,y,z);
-const hoop=(R,r,mat,x=0,y=0,z=0)=>{const m=mk(GEO(`to|${R}|${r}`,()=>{const g=new THREE.TorusGeometry(R,r,10,28);g.rotateX(Math.PI/2);return g;}),mat,x,y,z);return m;};
+function mk(geo,mat,x=0,y=0,z=0){ const m=new THREE.Mesh(geo,mat); m.position.set(x,y,z); m.castShadow=true; m.receiveShadow=true; return m; }
+function box(w,h,d,mat,x=0,y=0,z=0,cast=true){ const m=mk(GEO(`bx|${w}|${h}|${d}`,()=>new THREE.BoxGeometry(w,h,d)),mat,x,y,z); m.castShadow=cast; return m; }
+function cyl(rt,rb,h,mat,x=0,y=0,z=0,seg=18){ return mk(GEO(`cy|${rt}|${rb}|${h}|${seg}`,()=>new THREE.CylinderGeometry(rt,rb,h,seg)),mat,x,y,z); }
+function sph(r,mat,x=0,y=0,z=0,seg=20){ return mk(GEO(`sp|${r}|${seg}`,()=>new THREE.SphereGeometry(r,seg,Math.max(8,Math.round(seg*0.7)))),mat,x,y,z); }
 function group(x,y,z,...kids){ const g=new THREE.Group(); g.position.set(x,y,z); for(const k of kids)if(k)g.add(k); return g; }
-
-// Bake every static mesh under `root` into one mesh per material (few draw calls, cheap shadows).
-// Anything under a node flagged userData.live stays as it is.
-function mergeStatic(root){
-  root.updateMatrixWorld(true);
-  const buckets=new Map(), gone=[];
-  const nm=new THREE.Matrix3(), v=new THREE.Vector3();
-  root.traverse(o=>{
-    if(!o.isMesh||o.isInstancedMesh||Array.isArray(o.material)||!o.visible)return;
-    for(let p=o;p&&p!==root;p=p.parent){ if(p.userData.live)return; }
-    const g=o.geometry, P=g.attributes.position, Nn=g.attributes.normal; if(!P||!Nn)return;
-    const key=o.material.uuid+(o.castShadow?"c":"-")+(o.receiveShadow?"r":"-");
-    let b=buckets.get(key); if(!b){b={mat:o.material,cast:o.castShadow,recv:o.receiveShadow,pos:[],nor:[],uv:[],col:[],idx:[],n:0};buckets.set(key,b);}
-    nm.getNormalMatrix(o.matrixWorld);
-    const U=g.attributes.uv, C=g.attributes.color, base=b.n;
-    for(let i=0;i<P.count;i++){
-      v.fromBufferAttribute(P,i).applyMatrix4(o.matrixWorld); b.pos.push(v.x,v.y,v.z);
-      v.fromBufferAttribute(Nn,i).applyMatrix3(nm).normalize(); b.nor.push(v.x,v.y,v.z);
-      if(U)b.uv.push(U.getX(i),U.getY(i)); else b.uv.push(0,0);
-      if(C)b.col.push(C.getX(i),C.getY(i),C.getZ(i)); else b.col.push(1,1,1);
-    }
-    if(g.index){ const ix=g.index.array; for(let i=0;i<ix.length;i++)b.idx.push(base+ix[i]); }
-    else for(let i=0;i<P.count;i++)b.idx.push(base+i);
-    b.n+=P.count; gone.push(o);
-  });
-  for(const o of gone)o.parent.remove(o);
-  for(const b of buckets.values()){
-    const g=new THREE.BufferGeometry();
-    g.setAttribute("position",new THREE.Float32BufferAttribute(b.pos,3));
-    g.setAttribute("normal",new THREE.Float32BufferAttribute(b.nor,3));
-    g.setAttribute("uv",new THREE.Float32BufferAttribute(b.uv,2));
-    if(b.mat.vertexColors)g.setAttribute("color",new THREE.Float32BufferAttribute(b.col,3));
-    g.setIndex(b.n>65535?new THREE.Uint32BufferAttribute(b.idx,1):new THREE.Uint16BufferAttribute(b.idx,1));
-    const m=new THREE.Mesh(g,b.mat); m.castShadow=b.cast; m.receiveShadow=b.recv; m.matrixAutoUpdate=false;
-    root.add(m);
-  }
-  return buckets.size;
+// soft dark blob that grounds an object on the floor (the baked light cannot know about things that move)
+const BLOB_TEX=canvasTex(128,128,(c,w,h)=>{ const g=c.createRadialGradient(w/2,h/2,0,w/2,h/2,w/2); g.addColorStop(0,"rgba(0,0,0,1)"); g.addColorStop(0.45,"rgba(0,0,0,0.75)"); g.addColorStop(0.8,"rgba(0,0,0,0.18)"); g.addColorStop(1,"rgba(0,0,0,0)"); c.fillStyle=g; c.fillRect(0,0,w,h); },{srgb:false});
+function blobShadow(w,d,opacity=0.5){
+  const m=new THREE.Mesh(GEO("blob",()=>{const g=new THREE.PlaneGeometry(1,1);g.rotateX(-Math.PI/2);return g;}),
+    new THREE.MeshBasicMaterial({map:BLOB_TEX,color:0x000000,transparent:true,opacity,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2,toneMapped:false}));
+  m.scale.set(w,1,d); m.renderOrder=2; return m;
 }

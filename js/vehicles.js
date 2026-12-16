@@ -1,446 +1,214 @@
 'use strict';
 /* ================================================================
-   LAXFOO RACING — rigs, drivers and sticks
-   glTF models built in Blender (tools/), with procedural fallbacks.
-   VEHICLES — CC0 glTF models (Kenney Car Kit) with procedural
-   accessories; fully procedural builds as fallback / for the
-   one-of-a-kind open-tops.
+   LAXFOO RACING — rigs and crosse-players
+   Twelve SUVs and one articulated lacrosse player, modelled in
+   Blender (tools/blender_vehicles.py, tools/blender_lax.py). Here
+   they get physically based paint, glass, chrome and rubber, a
+   jersey with a name and number, and a stick in their gloves.
    ================================================================ */
-const ASSET_TEMPLATES={};
-const PROP_TEMPLATES={};          // driverSeated / driverStanding / stick (kept in meters)
-const UNITS_PER_M=11.3;           // world units per meter for metric assets
-const WHEEL_TAGS=["frontLeft","frontRight","backLeft","backRight"];
-// detail texture per glTF material name (models are UV box-mapped at 1 tile / metre in Blender)
-const DETAIL=[
-  [/^carTire/,"rubber",5,0.7],[/^rubberTrim/,"rubber",6,0.4],[/^seatCloth/,"leather",3,0.6],
-  [/^canvas/,"canvas",4,0.7],[/^rim/,"alloy",2,0.35,false],[/^(paint|roof)/,"paintFlake",3,0.12,false],
-  [/^jersey|^shorts|^stripe/,"fabric",7,0.5],[/^skin/,"skin",4,0.35],[/^(gloves|pads)/,"leather",5,0.6],
-  [/^helmet/,"paintFlake",4,0.1,false],[/^pocket/,"leather",6,0.4],[/^net/,"fabric",10,0.4],
-];
-function detailMaterials(root){
-  const seen=new Set();
-  root.traverse(o=>{
-    if(!o.isMesh||!o.material||seen.has(o.material.uuid))return;
-    seen.add(o.material.uuid);
-    const n=o.material.name||"";
-    for(const [re,set,rep,ns,rough] of DETAIL){ if(re.test(n)){detail(o.material,set,rep,ns,rough!==false);break;} }
-  });
+const UNITS_PER_M=11.3;                       // rig scale: plan units per metre (the house is 10x that, so the rigs are 1:10 RC size)
+const _hex=(h,fb=0x888888)=>new THREE.Color(h===undefined||h===null?fb:h);
+const BALL_MAT={};
+function ballMat(kind){
+  if(!BALL_MAT[kind]){
+    const c=kind==="ground"?0xf4d21f:(kind==="orange"?0xff7a1a:0xf3f3ee);
+    BALL_MAT[kind]=new THREE.MeshStandardMaterial({color:c,roughness:0.5,emissive:c,emissiveIntensity:kind==="ground"?0.22:0.12});
+  }
+  return BALL_MAT[kind];
 }
-function normalizeProp(scene){
-  scene.traverse(o=>{ if(o.isMesh){o.castShadow=true;o.receiveShadow=true;} });
-  detailMaterials(scene);
-  return scene;
-}
-// clone an asset and give it private, recolored materials for the names in `tints`
-function tintClone(template,tints){
-  const c=template.clone(true);
-  c.traverse(o=>{
-    if(!o.isMesh||!o.material)return;
-    for(const [re,color] of tints){
-      if(re.test(o.material.name||"")){
-        o.material=o.material.clone(); o.material.color.set(color); break;
-      }
-    }
-  });
-  return c;
-}
-function driverTints(p){ return [[/^jersey/,p.jersey],[/^helmet/,p.color],[/^skin/,p.skin]]; }
-function normalizeVehicleModel(model){
-  model.updateMatrixWorld(true);
-  // re-center wheel pivots (some kit meshes are baked at the model origin)
-  const seenGeo=new Set();
-  for(const tag of WHEEL_TAGS){
-    let node=null;
-    const re=new RegExp("^wheel_"+tag);   // loader strips dots: wheel_backLeft.009 -> wheel_backLeft009
-    model.traverse(o=>{if(!node&&re.test(o.name)&&(o.parent===model||o.parent.type==="Scene"||o.parent===model.parent))node=o;});
-    if(!node)continue;
-    const box=new THREE.Box3().setFromObject(node);
-    if(box.isEmpty())continue;
-    const worldC=box.getCenter(new THREE.Vector3());
-    const localC=node.worldToLocal(worldC.clone());
-    node.traverse(m=>{
-      if(m.isMesh){
-        if(seenGeo.has(m.geometry.uuid))m.geometry=m.geometry.clone();
-        seenGeo.add(m.geometry.uuid);
-        m.geometry.translate(-localC.x,-localC.y,-localC.z);
-        m.geometry.computeBoundingSphere();
-        m.geometry.computeBoundingBox();
-      }
-    });
-    const shift=localC.clone().applyQuaternion(node.quaternion).multiply(node.scale);
-    node.position.add(shift);
-    node.rotation.order="YXZ";
-    // the kit hubcaps share the dark plastic material — swap them to bright alloy
-    node.traverse(m=>{
-      if(m.isMesh&&/^_defaultMat/.test(m.material.name||""))m.material=MAT.rim;
-    });
-  }
-  // kit vehicles face -Z; rotate to face +X, verified via the headlight material
-  model.rotation.y=-Math.PI/2;
-  const wrap=new THREE.Group();
-  wrap.add(model);
-  wrap.updateMatrixWorld(true);
-  let lightBox=null;
-  model.traverse(o=>{
-    if(o.isMesh){
-      o.castShadow=true;o.receiveShadow=true;
-      if(o.material&&/^lightFront/.test(o.material.name||"")){
-        lightBox=lightBox||new THREE.Box3();
-        lightBox.expandByObject(o);
-      }
-    }
-  });
-  if(lightBox&&lightBox.getCenter(new THREE.Vector3()).x<0){
-    model.rotation.y+=Math.PI;
-    wrap.updateMatrixWorld(true);
-  }
-  // scale: metric models (built in Blender, meters) use a fixed units-per-meter so a
-  // Willys really is shorter than a Range Rover; anything else is normalized to length 52
-  let bb=new THREE.Box3().setFromObject(wrap);
-  const rawLen=bb.max.x-bb.min.x;
-  const metric=rawLen<8;
-  const s=metric?UNITS_PER_M:52/rawLen;
-  model.scale.setScalar(s);
-  model.position.set(0,0,0);
-  wrap.updateMatrixWorld(true);
-  bb=new THREE.Box3().setFromObject(wrap);
-  const c=bb.getCenter(new THREE.Vector3());
-  model.position.set(-c.x,-bb.min.y,-c.z);
-  wrap.updateMatrixWorld(true);
-  bb=new THREE.Box3().setFromObject(wrap);
-  wrap.userData.dims={h:bb.max.y,w:bb.max.z-bb.min.z};
-  wrap.userData.metric=metric;
-  const seat=model.getObjectByName("seat"), mount=model.getObjectByName("stickMount");
-  wrap.userData.seat=seat?seat.position.clone():null;
-  wrap.userData.stickMount=mount?mount.position.clone():null;
-  if(seat)seat.visible=false; if(mount)mount.visible=false;
-  wrap.userData.model=model;
-  // shared material prep (paint is cloned per instance later)
-  model.traverse(o=>{
-    if(!o.isMesh||!o.material)return;
-    const n=o.material.name||"";
-    if(/^window/.test(n)){
-      o.material.transparent=true;o.material.opacity=0.5;
-      o.material.color.set(0x2a3c4e);o.material.metalness=0.7;o.material.roughness=0.12;
-      o.castShadow=false;
-    } else if(/^lightFront/.test(n)){
-      o.material.emissive=new THREE.Color(0xfff3d0);o.material.emissiveIntensity=0.8;
-    } else if(/^lightBack/.test(n)){
-      o.material.emissive=new THREE.Color(0xd32f2f);o.material.emissiveIntensity=0.7;
-    } else if(/^carTire/.test(n)){
-      o.material.roughness=0.95;o.material.color.set(0x16181c);
-    }
-  });
-  detailMaterials(model);
-  return wrap;
-}
-// model loading, tracked so the loading screen can show real progress
-const ASSETS={total:0,done:0,ready:false,cbs:[]};
-function onAssetsReady(fn){ if(ASSETS.ready)fn(); else ASSETS.cbs.push(fn); }
-(function loadVehicleAssets(){
-  const finish=()=>{ if(ASSETS.ready)return; ASSETS.ready=true; for(const f of ASSETS.cbs.splice(0)){ try{f();}catch(e){console.warn(e);} } };
-  if(!window.LAXFOO_MODELS||!window.GLTFLoader){ setTimeout(finish,0); return; }
-  const loader=new GLTFLoader(), entries=Object.entries(window.LAXFOO_MODELS);
-  ASSETS.total=entries.length;
-  const one=()=>{ if(++ASSETS.done>=ASSETS.total)finish(); };
-  for(const [key,uri] of entries){
-    loader.load(uri,gltf=>{
-      try{
-        if(/^(driver|stick)/.test(key))PROP_TEMPLATES[key]=normalizeProp(gltf.scene);
-        else ASSET_TEMPLATES[key]=normalizeVehicleModel(gltf.scene);
-      }catch(e){ console.warn("asset failed:",key,e); }
-      one();
-    },undefined,err=>{ console.warn("asset load error:",key,err); one(); });
-  }
-  setTimeout(finish,20000);       // never leave the loading screen stuck
-})();
-function buildVehicleFromAsset(def,playerDef){
-  const T=ASSET_TEMPLATES[def.asset];
-  if(!T)return null;
-  const g=new THREE.Group();
-  const body=new THREE.Group(); g.add(body);
-  const wrapClone=T.clone(true);
-  body.add(wrapClone);
-  const model=wrapClone.children[0];
-  const wheels=[];
-  wrapClone.traverse(o=>{
-    if(o.isMesh&&o.material){
-      const n=o.material.name||"";
-      if(/^paint/.test(n)){o.material=o.material.clone();o.material.color.set(def.body);o.material.metalness=0.55;o.material.roughness=0.3;}
-      else if(/^roof/.test(n)&&def.roof){o.material=o.material.clone();o.material.color.set(def.roof);}
-    }
-    for(const tag of WHEEL_TAGS){
-      if(new RegExp("^wheel_"+tag).test(o.name)&&o.parent===model){
-        wheels.push({front:tag.startsWith("front"),
-          spin:r=>{o.rotation.x-=r;},
-          steer:v=>{o.rotation.y=-v;}});
-        break;
-      }
-    }
-    if(o.name==="wheel_back"&&!def.spare)o.visible=false;
-  });
-  const D=T.userData.dims;
-  if(!T.userData.metric){
-    // generic (non-Blender) asset: bolt on procedural accessories
-    if(def.rack){
-      body.add(box(18,1.5,2,MAT.metal(0x788088),-5,D.h+0.8,6.5));
-      body.add(box(18,1.5,2,MAT.metal(0x788088),-5,D.h+0.8,-6.5));
-    }
-    if(def.snorkel){
-      body.add(box(2,12,2,MAT.matte(0x23272c),9,D.h-9,D.w/2-0.6));
-    }
-  }
-  // driver + crosse: Blender props placed at the rig's seat / stickMount markers (meters, inside the model)
-  const seatP=T.userData.seat, mountP=T.userData.stickMount;
-  if(PROP_TEMPLATES.driverSeated&&seatP){
-    const d=tintClone(PROP_TEMPLATES.driverSeated,driverTints(playerDef));
-    d.position.set(seatP.x,seatP.y-0.55,seatP.z);
-    model.add(d);
-  } else {
-    const driver=buildFigure(playerDef,{seated:true});
-    driver.position.set(0,D.h*0.30,-4.5); driver.scale.setScalar(0.92);
-    body.add(driver);
-  }
-  if(PROP_TEMPLATES.stick&&mountP){
-    const st=tintClone(PROP_TEMPLATES.stick,[[/^pocket/,playerDef.color]]);
-    st.position.copy(mountP);
-    st.rotation.order="YXZ"; st.rotation.set(-Math.PI/2+0.22,-0.38,0);
-    model.add(st);
-  } else {
-    const stick=buildStick(playerDef);
-    stick.position.set(2,D.h*0.60,D.w/2-1.5);
-    stick.rotation.set(-0.28,0.42,-0.12);
-    body.add(stick);
-  }
-  return {group:g,body,wheels};
-}
-function buildWheel(r){
-  const g=new THREE.Group();
-  const tireGeo=new THREE.CylinderGeometry(r,r,4.8,20); tireGeo.rotateX(Math.PI/2);
-  const tire=new THREE.Mesh(tireGeo,MAT.tire); tire.castShadow=true;
-  const rimGeo=new THREE.CylinderGeometry(r*0.55,r*0.55,5.2,14); rimGeo.rotateX(Math.PI/2);
-  const rim=new THREE.Mesh(rimGeo,MAT.rim);
-  const hubGeo=new THREE.CylinderGeometry(r*0.18,r*0.18,5.6,10); hubGeo.rotateX(Math.PI/2);
-  const hub=new THREE.Mesh(hubGeo,MAT.metal(0x333a40));
-  const spin=new THREE.Group(); spin.add(tire,rim,hub);
-  for(let i=0;i<5;i++){
-    const sp=box(r*0.42,1.6,1.2,MAT.rim,r*0.28,0,0);
-    const holder=new THREE.Group(); holder.rotation.z=i/5*TAU; holder.add(sp);
-    spin.add(holder);
-  }
-  g.add(spin);
-  return {group:g,spin};
-}
-function buildVehicle(def,playerDef){
-  if(def.asset){
-    const fromAsset=buildVehicleFromAsset(def,playerDef);
-    if(fromAsset)return fromAsset;
-  }
-  const g=new THREE.Group();
-  const body=new THREE.Group(); g.add(body);      // gets cosmetic roll/pitch
-  const paint=MAT.paint(def.body);
-  const trim=MAT.matte(0x23272c);
-  const wheelR=7.4;
-
-  // wheels
-  const wheels=[];
-  [[16.5,13.4],[16.5,-13.4],[-15.5,13.4],[-15.5,-13.4]].forEach(([wx,wz],i)=>{
-    const w=buildWheel(wheelR);
-    w.group.position.set(wx,wheelR,wz);
-    g.add(w.group);
-    wheels.push({front:i<2,
-      spin:r=>{w.spin.rotation.z-=r;},
-      steer:v=>{w.group.rotation.y=-v;}});
-  });
-
-  // main tub
-  body.add(box(46,9.5,25,paint,0,12,0));
-  body.add(box(47,3.5,26,trim,0,7.6,0));                       // rocker/chassis line
-  // fender flares
-  [[16.5,13.8],[16.5,-13.8],[-15.5,13.8],[-15.5,-13.8]].forEach(([fx,fz])=>{
-    body.add(box(11,3.4,3.4,MAT.matte(0x1d2126),fx,15.2,fz));
-  });
-  // hood
-  body.add(box(15,4,23,paint,14.8,18.6,0));
-  // bull bar + bumpers
-  body.add(box(2.6,4.5,26,MAT.metal(0x9aa2aa),23.6,9.5,0));
-  body.add(box(2.6,4.5,26,MAT.metal(0x9aa2aa),-23.6,9.5,0));
-  // grille + lights
-  body.add(box(1.6,5.5,20,def.jeepGrille?MAT.matte(0x30363c):trim,23.2,14.5,0));
-  if(def.jeepGrille)for(let i=0;i<5;i++)body.add(box(1.2,4.2,1.6,trim,23.9,14.5,-6+i*3));
-  const lightM=MAT.emis(0xfff3d0,0.9);
-  if(def.round){
-    const hlGeo=new THREE.CylinderGeometry(2.2,2.2,1.6,12); hlGeo.rotateZ(Math.PI/2);
-    const hl1=new THREE.Mesh(hlGeo,lightM); hl1.position.set(23.9,15,8.2); body.add(hl1);
-    const hl2=new THREE.Mesh(hlGeo,lightM); hl2.position.set(23.9,15,-8.2); body.add(hl2);
-  } else {
-    body.add(box(1.2,2.6,6,lightM,23.9,15.4,8.5));
-    body.add(box(1.2,2.6,6,lightM,23.9,15.4,-8.5));
-  }
-  const tailM=MAT.emis(0xd32f2f,0.8);
-  body.add(box(1.2,3.4,3.4,tailM,-23.8,14.6,10));
-  body.add(box(1.2,3.4,3.4,tailM,-23.8,14.6,-10));
-
-  const glass=MAT.glass();
-  const roofM=def.roof?MAT.paint(def.roof):null;
-  if(def.cab==="closed"||def.cab==="half"){
-    const cabL=def.cab==="half"?16:27, cabX=def.cab==="half"?3:-5;
-    // pillars
-    const px=[cabX+cabL/2-1.4,cabX-cabL/2+1.4];
-    for(const zx of px)for(const zz of [10.4,-10.4])
-      body.add(box(2.2,10,2.2,paint,zx,22.5,zz));
-    // glasshouse
-    body.add(box(cabL-1,8.4,21.6,glass,cabX,23,0,false));
-    // roof
-    body.add(box(cabL+1,2.2,23,roofM||paint,cabX,28.4,0));
-    if(def.rack){
-      body.add(box(cabL-4,1.6,2,MAT.metal(0x788088),cabX,30.4,8));
-      body.add(box(cabL-4,1.6,2,MAT.metal(0x788088),cabX,30.4,-8));
-    }
-    if(def.cab==="half"){
-      body.add(box(2,5,25,paint,-9,19,0));                   // bed front rail
-      body.add(box(28,4.5,2,paint,-9-14+14,18.7,11.5));
-      body.add(box(28,4.5,2,paint,-9-14+14,18.7,-11.5));
-    }
-  } else {
-    // open tops: windshield + roll bar
-    const ws=new THREE.Group();
-    ws.position.set(7.5,21.5,0); ws.rotation.z=-0.18;
-    ws.add(box(1.4,8.6,22,paint,0,0,0));
-    ws.add(box(0.8,6.6,19,glass,0.4,0,0,false));
-    body.add(ws);
-    body.add(box(2.4,10.5,2.4,MAT.matte(0x2f353b),-4,22,10));
-    body.add(box(2.4,10.5,2.4,MAT.matte(0x2f353b),-4,22,-10));
-    body.add(box(2.4,2.4,22,MAT.matte(0x2f353b),-4,27.5,0));
-    if(def.cab==="soft"){
-      // folded tan canvas at rear
-      const can=MAT.matte(0xc9a76e);
-      body.add(box(9,4.6,21,can,-17.5,19.6,0));
-      body.add(box(9,1.6,21,MAT.matte(0xb8945c),-17.5,22,0));
-      body.add(box(9,1.2,21,MAT.matte(0xd6b57e),-17.5,17.4,0));
-    } else {
-      body.add(box(10,2.5,20,MAT.matte(0x3a3f45),-17.5,17.8,0)); // tonneau
-    }
-  }
-  if(def.snorkel){
-    body.add(box(2,12,2,trim,10,22,12.4));
-    body.add(box(4,2,2,trim,12,28,12.4));
-  }
-  // mirrors
-  body.add(box(1,2.6,1.8,trim,9,20.5,13.2));
-  body.add(box(1,2.6,1.8,trim,9,20.5,-13.2));
-  // spare on the tailgate
-  if(def.spare){
-    const spGeo=new THREE.CylinderGeometry(5.6,5.6,3.4,16); spGeo.rotateZ(Math.PI/2);
-    const sp=new THREE.Mesh(spGeo,MAT.tire); sp.position.set(-24.8,15.5,0); sp.castShadow=true;
-    body.add(sp);
-    const spr=new THREE.CylinderGeometry(3.1,3.1,3.8,12); spr.rotateZ(Math.PI/2);
-    const sprm=new THREE.Mesh(spr,MAT.rim); sprm.position.set(-24.8,15.5,0); body.add(sprm);
-  }
-  // antenna + exhaust
-  body.add(cyl(0.35,0.35,10,MAT.metal(0x222222),18,24,-11.5,6));
-  const exGeo=new THREE.CylinderGeometry(1.1,1.1,4,8); exGeo.rotateZ(Math.PI/2);
-  const ex=new THREE.Mesh(exGeo,MAT.metal(0x555e66)); ex.position.set(-23.5,6.5,8); body.add(ex);
-
-  // seat + driver, actually down in the tub
-  body.add(box(7,6,8,MAT.matte(0x2c3237),-6,17,-6));
-  const driver=buildFigure(playerDef,{seated:true});
-  driver.position.set(-2,11.5,-6);
-  driver.scale.setScalar(1.05);
-  body.add(driver);
-  // crosse held out the passenger side, pocket forward like a jousting lance
-  const stick=buildStick(playerDef);
-  stick.position.set(2,19,9.5);
-  stick.rotation.set(-0.28,0.42,-0.12);
-  body.add(stick);
-
-  return {group:g,body,wheels,stick};
-}
-function stickHead(color){
-  const headG=new THREE.Group();
-  const rim=new THREE.Mesh(new THREE.TorusGeometry(4.2,0.55,8,20),MAT.paint(color));
-  rim.scale.set(1,1.28,1); headG.add(rim);
-  const net=new THREE.Mesh(new THREE.CircleGeometry(3.9,16),
-    new THREE.MeshStandardMaterial({map:TEX.net,transparent:true,side:THREE.DoubleSide,roughness:.9}));
-  net.scale.set(1,1.28,1); headG.add(net);
-  return headG;
-}
-function buildStick(playerDef,upright){
-  const g=new THREE.Group();
-  if(upright){
-    g.add(cyl(0.8,0.8,34,MAT.metal(0xb8bec6),0,17,0,10));
-    const h=stickHead(playerDef.color);
-    h.position.set(0.8,38.5,0); h.rotation.z=-0.18;
-    g.add(h);
-    return g;
-  }
-  const shaft=cyl(0.8,0.8,26,MAT.metal(0xb8bec6),0,0,0,10);
-  shaft.rotation.z=Math.PI/2-0.35; shaft.position.set(6,0,0);
-  g.add(shaft);
-  const headG=stickHead(playerDef.color);
-  headG.position.set(17.5,4.2,0);
-  headG.rotation.z=-0.35; g.add(headG);
-  return g;
-}
-function buildFigure(p,{seated}){
-  const g=new THREE.Group();
-  const skin=MAT.matte(p.skin), jersey=MAT.matte(p.jersey);
-  // torso + shoulder pads
-  const torso=new THREE.Mesh(new THREE.CapsuleGeometry(3.4,4.5,6,12),jersey);
-  torso.position.y=8; torso.castShadow=true; g.add(torso);
-  g.add(box(8.6,2.8,7.2,jersey,0,11.4,0));
-  // number patch on the chest (figure faces +X)
-  const num=new THREE.Mesh(new THREE.PlaneGeometry(3.2,3.6),MAT.matte(0xffffff));
-  num.position.set(3.5,8.6,0); num.rotation.y=Math.PI/2; g.add(num);
-  // arms
-  const armL=new THREE.Mesh(new THREE.CapsuleGeometry(1.25,5,4,8),jersey);
-  armL.position.set(2,9.5,4.3); armL.rotation.x=seated?-1.0:-0.3; armL.castShadow=true; g.add(armL);
-  const armR=new THREE.Mesh(new THREE.CapsuleGeometry(1.25,5,4,8),jersey);
-  armR.position.set(2,9.5,-4.3); armR.rotation.x=seated?1.0:0.3; armR.castShadow=true; g.add(armR);
-  g.add(sph(1.5,MAT.matte(0x30353b),3.4,7.6,4.9,10));  // gloves
-  g.add(sph(1.5,MAT.matte(0x30353b),3.4,7.6,-4.9,10));
-  // head + helmet + facemask
-  g.add(sph(2.6,skin,0,15,0,14));
-  const helmet=sph(3.15,MAT.paint(p.color),0,15.7,0,16);
-  helmet.scale.set(1.12,0.95,1.05); g.add(helmet);
-  g.add(box(3,0.9,5.6,MAT.paint(0xffffff),1.4,17.6,0));       // stripe/brim
-  const maskM=MAT.metal(0xcfd6dd);
-  for(let i=0;i<3;i++){
-    const bar=new THREE.Mesh(new THREE.TorusGeometry(2.5-i*0.25,0.22,6,14,Math.PI),maskM);
-    bar.position.set(2.1,14.4-i*0.4,0);
-    bar.rotation.set(Math.PI/2,0,-0.5);
-    g.add(bar);
-  }
-  if(!seated){
-    const shorts=MAT.matte(0x2b3138);
-    g.add(box(6.4,3.6,5.4,shorts,0,3.6,0));
-    const legL=new THREE.Mesh(new THREE.CapsuleGeometry(1.35,4.6,4,8),skin);
-    legL.position.set(0,-0.5,1.8); legL.castShadow=true; g.add(legL);
-    const legR=legL.clone(); legR.position.z=-1.8; g.add(legR);
-    g.add(box(3.4,1.5,2.2,MAT.matte(0xf0f0ec),0.6,-3.4,1.8));
-    g.add(box(3.4,1.5,2.2,MAT.matte(0xf0f0ec),0.6,-3.4,-1.8));
-  }
-  return g;
-}
-// a standing crosse-player holding their stick (menus, the park-and-swing power-up, the podium)
-function buildStandingDriver(P,unitsPerM){
-  const g=new THREE.Group();
-  if(PROP_TEMPLATES.driverStanding){
-    const fig=tintClone(PROP_TEMPLATES.driverStanding,driverTints(P)); fig.scale.setScalar(unitsPerM); g.add(fig);
-    if(PROP_TEMPLATES.stick){
-      const st=tintClone(PROP_TEMPLATES.stick,[[/^pocket/,P.color]]);
-      st.scale.setScalar(unitsPerM); st.position.set(-0.30*unitsPerM,0,0.16*unitsPerM); st.rotation.z=0.12; g.add(st); g.userData.stick=st;
-    }
-  } else {
-    const k=unitsPerM/12.5, fig=buildFigure(P,{seated:false});
-    fig.position.y=4*k; fig.scale.setScalar(k);
-    const st=buildStick(P,true); st.position.set(3.4,-4.6,5.2); st.scale.setScalar(0.62); fig.add(st); g.add(fig); g.userData.stick=st;
-  }
-  return g;
-}
+// a lacrosse ball. ground=true: a loose ball waiting to be scooped (yellow, so it reads on turf)
 function ballMesh(r,ground){
-  const m=new THREE.Mesh(GEO("ball|"+Math.round(r*4),()=>new THREE.SphereGeometry(r,16,12)),
-    M(ground?0xffd23f:0xff8a1f,0.4,0,{emissive:ground?0xffb300:0xff5a00,emissiveIntensity:0.25}));
-  m.castShadow=true;
-  return m;
+  const m=new THREE.Mesh(GEO("ball",()=>new THREE.SphereGeometry(1,20,14)),ballMat(ground?"ground":"white"));
+  m.scale.setScalar(ground?4.4:Math.min(5.4,r*0.62)); m.castShadow=true; return m;      // a real ball is 3.6 units across the rigs' scale; these are a touch bigger so they read
+}
+
+/* ---------------- THE CROSSE-PLAYER ---------------- */
+const NUMBER_TEX=new Map();
+function numberTexture(P,num,jersey,ink){
+  const key=P.name+"|"+num+"|"+jersey+"|"+ink; let t=NUMBER_TEX.get(key);
+  if(!t){
+    t=canvasTex(256,256,(c,w,h)=>{
+      c.fillStyle=jersey; c.fillRect(0,0,w,h); c.fillStyle=ink; c.textAlign="center"; c.textBaseline="middle";
+      const last=P.name.split(" ").slice(-1)[0].toUpperCase();
+      let size=46; c.font=`800 ${size}px 'Arial Narrow','Helvetica Neue',Arial,sans-serif`; while(c.measureText(last).width>w*0.9&&size>18){ size-=2; c.font=`800 ${size}px 'Arial Narrow','Helvetica Neue',Arial,sans-serif`; }
+      c.fillText(last,w/2,40);
+      c.font="900 176px 'Arial Narrow','Helvetica Neue',Arial,sans-serif"; c.fillText(String(num),w/2,160);
+    });
+    t.flipY=false; t.needsUpdate=true;          // the model's patches use glTF texture coordinates
+    NUMBER_TEX.set(key,t);
+  }
+  return t;
+}
+const _lum=c=>c.r*0.3+c.g*0.6+c.b*0.1;
+// swap a named material on a model for a clear-coated one (helmet shells, car paint). Skipped on the low tier.
+function clearCoat(root,name,coat=1,coatRough=0.06){
+  if(LOWFX)return;
+  const done=new Map();
+  root.traverse(o=>{
+    if(!o.isMesh)return;
+    const sw=m=>{ if(m.name!==name||m.isMeshPhysicalMaterial)return m; let n=done.get(m);
+      if(!n){ n=new THREE.MeshPhysicalMaterial({color:m.color,roughness:m.roughness,metalness:m.metalness,side:m.side,clearcoat:coat,clearcoatRoughness:coatRough}); n.name=m.name; n.userData=m.userData; done.set(m,n); }
+      return n; };
+    o.material=Array.isArray(o.material)?o.material.map(sw):sw(o.material);
+  });
+}
+const D2R=Math.PI/180;
+/* The ready stance, solved in Blender so both gloves close round the shaft (tools/blender_lax.py):
+   knees bent, top hand (right) under the head of the stick, bottom hand at the butt end. Degrees, XYZ order. */
+const POSE_READY={torso:[0,0,-8],head:[0,6,6],legL_upper:[7,0,18],legL_lower:[0,0,-36],footL:[-7,0,18],legR_upper:[-7,0,18],legR_lower:[0,0,-36],footR:[7,0,18],
+  armR_upper:[0.8,-25.6,6.6],armR_lower:[0,0,125.8],handR:[1.5,-49.7,-40.6],armL_upper:[70.0,-49.5,68.4],armL_lower:[0,0,41.1],handL:[-27.2,9.8,15.8]};
+const POSE_Y=-0.0476;
+// build one player. Returns {root, n:{joint nodes}, stick, ball, mats}; root is in metres, feet at y=0, facing +X.
+function buildPlayer(P,idx=0){
+  const out={root:new THREE.Group(),n:{},torso:null,head:null,stick:null,ball:null,mats:[],t:Math.random()*10,throwT:0,hitT:0,cheerT:0};
+  const src=MODEL.player;
+  if(!src){        // the model failed to load: a plain stand-in so the race still runs
+    const j=new THREE.MeshStandardMaterial({color:_hex(P.jersey),roughness:0.8}), h=new THREE.MeshStandardMaterial({color:_hex(P.color),roughness:0.3});
+    const body=new THREE.Mesh(new THREE.CapsuleGeometry(0.2,0.9,4,10),j); body.position.y=1.0; const head=new THREE.Mesh(new THREE.SphereGeometry(0.15,14,10),h); head.position.y=1.72;
+    out.root.add(body,head); out.mats=[j,h]; return out;
+  }
+  const g=cloneWithMats(src); out.root.add(g);
+  clearCoat(g,"helmet",1,0.05);
+  const jersey=_hex(P.jersey), helmet=_hex(P.color), light=_lum(jersey)>0.45, white=new THREE.Color(0xf2f2ee), dark=new THREE.Color(0x15171c);
+  const ink=light?"#15171c":"#f2f2ee", trim=light?dark:white;
+  const COL={jersey:jersey,jerseyTrim:trim,shorts:light?dark:jersey.clone().multiplyScalar(0.55),helmet:helmet,helmetTrim:trim,gloves:white,glovesTrim:jersey,socks:white,cleats:dark,pads:dark,skin:_hex(P.skin,0xe0a87e)};
+  const numTex=numberTexture(P,P.num||idx+1,"#"+jersey.getHexString(),ink);
+  eachMat(g,(m,o)=>{
+    if(COL[m.name])m.color.copy(COL[m.name]);
+    if(m.name==="number"){ m.map=numTex; m.color.setHex(0xffffff); m.roughness=0.8; }
+    if(m.name==="jersey"||m.name==="shorts"||m.name==="socks"){ m.roughness=0.82; }
+    if(m.name==="helmet"){ m.roughness=0.14; m.metalness=0; m.userData.envK=1.25; }
+    if(m.name==="facemask"){ m.metalness=1; m.roughness=0.25; m.color.setHex(0xd8dadd); }
+    if(m.name==="faceShadow"){ m.color.setHex(0x050505); m.roughness=1; }
+    if(m.name==="skin"){ m.roughness=0.55; }
+    out.mats.push(m);
+  });
+  const N=out.n;
+  g.traverse(o=>{ if(o.name)N[o.name]=o; });
+  out.torso=N.torso||null; out.head=N.head||null;
+  for(const k in POSE_READY){ const o=N[k], r=POSE_READY[k]; if(o){ o.rotation.order="XYZ"; o.rotation.set(r[0]*D2R,r[1]*D2R,r[2]*D2R); } }
+  if(N.player)N.player.position.y=POSE_Y;
+  // the stick sits in the top hand's grip; the pose brings the bottom hand onto the butt end
+  if(MODEL.stick&&N.gripR){
+    const stick=cloneWithMats(MODEL.stick), hold=new THREE.Group(); hold.position.set(0,-0.60,0); hold.add(stick); N.gripR.add(hold);
+    eachMat(stick,m=>{
+      if(m.name==="head"){ m.color.copy(_lum(helmet)<0.08?white:helmet); m.roughness=0.35; }
+      if(m.name==="shaft"){ m.metalness=1; m.roughness=0.3; }
+      if(m.name==="ball"){ m.color.setHex(0xf3f3ee); }
+      if(m.name==="pocket"){ meshMat(m,1,true,0.16); m.color.setHex(0xf4f4f0); } else if(m.name==="strings")m.side=THREE.DoubleSide;
+      out.mats.push(m);
+    });
+    out.stick=stick; out.ball=stick.getObjectByName("ball")||null;
+  }
+  return out;
+}
+const _pr=(pl,k,x,y,z)=>{ const o=pl.n[k], r=POSE_READY[k]; if(o)o.rotation.set((r[0]+x)*D2R,(r[1]+y)*D2R,(r[2]+z)*D2R); };
+// per-frame pose, layered on the ready stance. o: {dt, steer (-1..1), hasBall, legs (false: hidden inside a rig)}
+function animPlayer(pl,o){
+  const dt=o.dt||0.016; pl.t+=dt;
+  if(pl.throwT>0)pl.throwT=Math.max(0,pl.throwT-dt/0.46);
+  if(pl.hitT>0)pl.hitT=Math.max(0,pl.hitT-dt/0.9);
+  if(pl.cheerT>0)pl.cheerT=Math.max(0,pl.cheerT-dt/1.3);
+  if(!pl.n.torso)return;
+  const st=o.steer||0, u=1-pl.throwT;
+  // breathing and the cradle keep the figure alive
+  let yaw=3*Math.sin(pl.t*2.1), lean=1.2*Math.sin(pl.t*1.3), roll=st*8, arms=0, whip=0, headPitch=0;
+  if(pl.throwT>0){          // wind up to the stick side, whip across the body, follow through
+    if(u<0.32){ const e=u/0.32, k=e*e*(3-2*e); yaw+=-46*k; lean+=9*k; arms=26*k; whip=-22*k; }
+    else if(u<0.52){ const e=(u-0.32)/0.2; yaw+=-46+92*e; lean+=9-33*e; arms=26-8*e; whip=-22+60*e; }
+    else { const e=(u-0.52)/0.48, k=1-e*e*(3-2*e); yaw+=46*k; lean+=-24*k; arms=18*k; whip=38*k; }
+  }
+  if(pl.hitT>0){ const k=Math.sin(pl.hitT*Math.PI); lean+=26*k; yaw+=24*Math.sin(pl.hitT*14)*k; headPitch=18*k; }
+  let cheer=0; if(pl.cheerT>0){ cheer=Math.sin(Math.min(1,pl.cheerT*1.6)*Math.PI/2)*Math.min(1,(1-pl.cheerT)*6); lean+=7*cheer; }
+  _pr(pl,"torso",roll,yaw,lean);
+  _pr(pl,"head",0,-yaw*0.55-st*14,headPitch+(cheer?8*cheer:0));
+  // both arms lift together so the gloves stay on the shaft; a cheer punches the stick overhead
+  _pr(pl,"armR_upper",0,0,arms+cheer*62); _pr(pl,"armL_upper",0,0,arms*0.9+cheer*48);
+  _pr(pl,"armR_lower",0,0,-cheer*30+whip*0.25); _pr(pl,"armL_lower",0,0,cheer*18);
+  if(pl.stick){
+    pl.stick.rotation.y=0.6*Math.sin(pl.t*7.5)*(o.hasBall===false?0.25:1);       // the cradle: rolling the shaft in the gloves
+    pl.stick.rotation.z=whip*D2R*0.5;
+  }
+  if(pl.ball)pl.ball.visible=o.hasBall!==false&&!(pl.throwT>0&&u>0.45);
+}
+// a player standing on the ground with a stick (pick screen, the hop-out-and-swing figure), `u` plan units per metre
+function buildStandingDriver(P,u,opt={}){
+  const pl=buildPlayer(P,PLAYERS.indexOf(P)), g=new THREE.Group();
+  pl.root.scale.setScalar(u); pl.root.rotation.y=0; g.add(pl.root); g.userData.player=pl;
+  for(const m of pl.mats){ if(opt.env!==undefined){ m.envMap=opt.env; m.envMapIntensity=(opt.envK||1)*(m.userData.envK||1); } }
+  g.traverse(o=>{ if(o.isMesh){ o.castShadow=true; o.receiveShadow=true; } });
+  return g;
+}
+
+/* ---------------- THE RIGS ---------------- */
+// physically based finishes by material name (colours not listed here come from the model)
+function finishRig(root,def,mats){
+  const body=_hex(def.body), bodyL=_lum(body), metallic=/silver|grey|gray/i.test(def.finish||"")||def.id==="runner5g";
+  eachMat(root,(m,o)=>{
+    const n=m.name;
+    if(n==="paint"){ m.color.copy(body); m.roughness=metallic?0.34:0.3; m.metalness=metallic?0.7:0.0; if(m.clearcoat!==undefined){ m.clearcoat=1; m.clearcoatRoughness=0.05; } m.userData.envK=1.15; }
+    else if(n==="paint2"){ if(def.roof)m.color.copy(_hex(def.roof)); m.roughness=0.4; if(m.clearcoat!==undefined){ m.clearcoat=0.6; m.clearcoatRoughness=0.12; } }
+    else if(n==="chrome"){ m.color.setHex(0xe4e6e8); m.metalness=1; m.roughness=0.07; m.userData.envK=1.3; if(m.clearcoat!==undefined)m.clearcoat=0; }
+    else if(n==="rim"){ m.metalness=1; m.roughness=0.26; if(m.clearcoat!==undefined)m.clearcoat=0; }
+    else if(n==="tire"){ m.color.setHex(0x0d0d0e); m.roughness=0.92; m.metalness=0; if(m.clearcoat!==undefined)m.clearcoat=0; }
+    else if(n==="glass"){ m.color.setHex(0x0a1114); m.transparent=true; m.opacity=0.5; m.roughness=0.03; m.metalness=0; m.depthWrite=false; m.side=THREE.DoubleSide; m.userData.envK=1.6; if(m.clearcoat!==undefined)m.clearcoat=0; o.renderOrder=4; o.castShadow=false; }
+    else if(n==="lightFront"){ m.emissive=new THREE.Color(1,0.96,0.86); m.emissiveIntensity=1.6; m.roughness=0.1; }
+    else if(n==="lightRear"){ m.emissive=new THREE.Color(1,0.05,0.03); m.emissiveIntensity=0.55; m.roughness=0.15; }
+    else if(n==="lightAmber"){ m.emissive=new THREE.Color(1,0.45,0.05); m.emissiveIntensity=0.25; }
+    else if(n==="trim"||n==="grille"||n==="under"||n==="interior"){ if(m.clearcoat!==undefined)m.clearcoat=0; }
+    else if(n==="canvas"){ m.roughness=0.95; if(m.clearcoat!==undefined)m.clearcoat=0; }
+    mats.push(m);
+  });
+}
+function fallbackRig(def){
+  const g=new THREE.Group(); g.name="rig"; const b=new THREE.Group(); b.name="body"; g.add(b);
+  const paint=new THREE.MeshStandardMaterial({color:_hex(def.body),roughness:0.35}); paint.name="paint"; const tire=new THREE.MeshStandardMaterial({color:0x101010,roughness:0.9}); tire.name="tire";
+  const m1=new THREE.Mesh(new THREE.BoxGeometry(4.3,0.8,1.8),paint); m1.position.y=0.95; const m2=new THREE.Mesh(new THREE.BoxGeometry(2.4,0.7,1.7),paint); m2.position.set(-0.4,1.7,0); b.add(m1,m2);
+  for(const [n,x,z] of [["wheel_frontLeft",1.35,-0.85],["wheel_frontRight",1.35,0.85],["wheel_backLeft",-1.35,-0.85],["wheel_backRight",-1.35,0.85]]){
+    const w=new THREE.Mesh(new THREE.CylinderGeometry(0.4,0.4,0.28,18),tire); w.geometry.rotateX(Math.PI/2); w.name=n; w.position.set(x,0.4,z); g.add(w); }
+  const mt=new THREE.Object3D(); mt.name="mount"; mt.position.set(-0.4,1.0,0); g.add(mt);
+  g.traverse(o=>{ if(o.isMesh){ o.castShadow=true; o.receiveShadow=true; } });
+  return g;
+}
+/* buildVehicle(def, playerDef, opt) -> {group, body, wheels, driver, mats, sunU, blob, light(x,z), brake(on)}
+   group: nose along +X, wheels on y=0, in plan units.  opt.env: use this environment map (the pick-screen renderer has its own). */
+function buildVehicle(def,playerDef,opt={}){
+  const group=new THREE.Group(), src=MODEL[def.asset||def.id], rig=src?cloneWithMats(src):fallbackRig(def), mats=[];
+  const scaleG=new THREE.Group(); scaleG.scale.setScalar(UNITS_PER_M); group.add(scaleG);
+  const bodyG=new THREE.Group(); scaleG.add(bodyG);
+  clearCoat(rig,"paint",1,0.05); clearCoat(rig,"paint2",0.6,0.12);
+  finishRig(rig,def,mats);
+  // split the model: wheels stay on the ground, everything else leans with the body
+  const root=rig.getObjectByName("rig")||rig, wheels=[], mount=rig.getObjectByName("mount");
+  rig.updateMatrixWorld(true);
+  const mountPos=new THREE.Vector3(-0.4,1.0,0); if(mount)mount.getWorldPosition(mountPos);
+  for(const k of [...root.children]){
+    if(/^wheel_/.test(k.name)){
+      const pivot=new THREE.Group(); pivot.position.copy(k.position); pivot.quaternion.copy(k.quaternion); k.position.set(0,0,0); k.quaternion.identity(); pivot.add(k); scaleG.add(pivot);
+      const front=/front/i.test(k.name);
+      wheels.push({front,spin(r){ k.rotation.z-=r/ (UNITS_PER_M*0.38)*7.4; },steer(v){ pivot.rotation.y=-v; }});
+    }
+  }
+  bodyG.add(rig);
+  // the crosse-player stands in the roof hatch
+  const pl=buildPlayer(playerDef,PLAYERS.indexOf(playerDef)); pl.root.position.copy(mountPos); bodyG.add(pl.root);
+  for(const m of pl.mats)mats.push(m);
+  group.traverse(o=>{ if(o.isMesh){ o.castShadow=o.castShadow!==false&&!(o.material&&o.material.name==="glass"); o.receiveShadow=true; } });
+  const sunU={value:1};
+  for(const m of mats){
+    if(m.userData.envK===undefined)m.userData.envK=1;
+    if(opt.env!==undefined){ m.envMap=opt.env; m.envMapIntensity=(opt.envK||1)*m.userData.envK; }
+    else { m.envMap=ENV.out; sunOutside(m,sunU); }
+  }
+  const rear=mats.filter(m=>m.name==="lightRear");
+  const v={group,body:bodyG,wheels,driver:pl,mats,sunU,stick:pl.stick,
+    blob:blobShadow(64,36,0.55),
+    // take on the light of wherever the rig is: the baked level sets how bright its reflections are, and whether the sun reaches it
+    light(x,z){
+      const L=probeLight(x,z), indoor=!!roomAt(x,z), env=indoor?(ENV.room||ENV.out):ENV.out, k=clamp(L/(indoor?ENV.avgRoom:ENV.avgOut),0.1,2.2);
+      sunU.value=probeSun(x,z);
+      for(const m of mats){ m.envMap=env; m.envMapIntensity=k*m.userData.envK; }
+    },
+    brake(on){ for(const m of rear)m.emissiveIntensity=on?2.6:0.55; }};
+  return v;
 }
