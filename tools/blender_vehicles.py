@@ -8,6 +8,8 @@ vehicle (no Draco, no meshopt, no textures).
     python3 tools/blender_vehicles.py                      # all twelve
     python3 tools/blender_vehicles.py --only bronco96,willys
     python3 tools/blender_vehicles.py --out some/dir --preview
+    python3 tools/blender_vehicles.py --no-ao              # leave out the vertex-colour AO
+    python3 tools/blender_vehicles.py --preview --debug-normals   # back faces show up magenta
 
 HOW A VEHICLE IS MADE
 ---------------------
@@ -27,6 +29,9 @@ HOW A VEHICLE IS MADE
    chassis, interior, mirrors, wipers and so on.
 5. Wheels are built once per vehicle (tyre with tread lugs, rim, lug nuts,
    brake disc) and the four wheel nodes share that mesh.
+6. Finishing: triangulate, box-project UVs (1 unit per metre), sharp edges +
+   weighted normals, the outer skin takes its normals from the uncut loft, and
+   ambient occlusion is ray-cast into a vertex colour (COLOR_0) on the body.
 
 EXPORT CONTRACT (glTF, +Y up, metres)
 -------------------------------------
@@ -39,6 +44,10 @@ nose toward +X, car centred between the axles on X=0 and on Z=0, tyres on Y=0.
 Left is the driver's left when looking forward: Blender +Y, i.e. glTF -Z.
 Materials: paint paint2 trim chrome glass tire rim lightFront lightRear
 lightAmber interior grille canvas plate under (+ stripeA/B/C on runner85).
+The body carries COLOR_0 = baked ambient occlusion (linear grey, multiply it
+into the base colour; three.js does so by itself).  The wheels have none.
+A report.json with triangle counts, bounds and mount positions is written
+next to the GLBs.
 """
 import bpy, bmesh, math, os, sys, argparse, time
 from contextlib import contextmanager
@@ -209,10 +218,6 @@ def fillet3d(pts, r, n=3):
 def rect(x0, z0, x1, z1):
     """Counter-clockwise rectangle as a point list."""
     return [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
-
-
-def circle2d(cx, cy, r, n=16, a0=0.0):
-    return [(cx + r * math.cos(a0 + 2 * math.pi * i / n), cy + r * math.sin(a0 + 2 * math.pi * i / n)) for i in range(n)]
 
 
 def map2d(plane, u, v, a):
@@ -768,17 +773,20 @@ class Ctx:
             pts = [(x0, zt)] + rear[::-1] + [(x1, zl)] + ([] if skip_front else [(x1, b.zbelt(x1) + 0.012)])
             s.side_line(pts, closed=False, r=r)
             return
+        # the door top must stay on the steep part of the roof-edge radius; on the flat of the roof the
+        # cutter would graze the skin and leave a wide dark wedge (roofs usually drop toward the header)
+        ztop = lambda x: min(zd, b.edge_z(x) + 0.022)
         if follow:
             zk = b.zbelt(x1) + 0.035
-            # the roof usually drops toward the screen header: keep the door top as far below the roof edge as at the rear
-            zf = min(zd, b.edge_z(s.apx(zd) - 0.045) + zd - b.edge_z(x0 + 0.25))
+            zf = ztop(s.apx(zd) - 0.045)
             front = [(x1, zl), (x1, zk - 0.055), (s.apx(zk) - 0.045, zk), (s.apx(zf) - 0.045, zf)]
         else:
-            front = [(x1, zl), (x1 + front_top, zd)]
+            front = [(x1, zl), (x1 + front_top, ztop(x1 + front_top))]
+        top_rear = (x0 + rear_top, ztop(x0 + rear_top))
         if skip_front:
-            s.side_line([front[-1], (x0 + rear_top, zd)] + rear[::-1] + [front[0]], closed=False, r=r)
+            s.side_line([front[-1], top_rear] + rear[::-1] + [front[0]], closed=False, r=r)
         else:
-            s.side_line(rear[::-1] + front + [(x0 + rear_top, zd)], closed=True, r=r)
+            s.side_line(rear[::-1] + front + [top_rear], closed=True, r=r)
 
     def open_top(s, x0, x1, inset=0.03, r=0.05):
         """Remove the top skin between x0 and x1 (open tub / pickup bed), leaving a rail of width `inset`."""
