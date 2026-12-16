@@ -229,6 +229,39 @@ X, Y, Z = Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1))
 AXES = {'X': (X, Y, Z), 'Y': (Y, Z, X), 'Z': (Z, X, Y), '-X': (-X, Y, -Z), '-Y': (-Y, Z, -X), '-Z': (-Z, X, -Y)}
 
 
+def inset2d(poly, d):
+    """Convex polygon shrunk by d (clipped against each edge moved inward).  Used for lamp rims and
+    grille frames: an inset operator on the cut-up skin faces would fold over at thin slivers."""
+    pts = list(poly)
+    if sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1])) < 0:
+        pts.reverse()
+    out = list(pts)
+    for (px, py), (qx, qy) in zip(pts, pts[1:] + pts[:1]):
+        l = math.hypot(qx - px, qy - py)
+        if l < 1e-9:
+            continue
+        nx, ny = -(qy - py) / l, (qx - px) / l          # inward normal of a counter-clockwise polygon
+        ox, oy = px + nx * d, py + ny * d
+        res = []
+        for (ax, ay), (bx, by) in zip(out, out[1:] + out[:1]):
+            da, db = (ax - ox) * nx + (ay - oy) * ny, (bx - ox) * nx + (by - oy) * ny
+            if da >= 0:
+                res.append((ax, ay))
+            if (da >= 0) != (db >= 0):
+                f = da / (da - db)
+                res.append((ax + (bx - ax) * f, ay + (by - ay) * f))
+        out = res
+        if len(out) < 3:
+            return []
+    clean = []
+    for q in out:
+        if not clean or math.hypot(q[0] - clean[-1][0], q[1] - clean[-1][1]) > 1e-5:
+            clean.append(q)
+    if len(clean) > 1 and math.hypot(clean[0][0] - clean[-1][0], clean[0][1] - clean[-1][1]) < 1e-5:
+        clean.pop()
+    return clean if len(clean) >= 3 else []
+
+
 def rot(rx=0.0, ry=0.0, rz=0.0):
     """Rotation matrix from Euler angles in degrees."""
     return Euler((math.radians(rx), math.radians(ry), math.radians(rz))).to_matrix().to_4x4()
@@ -737,7 +770,9 @@ class Ctx:
             return
         if follow:
             zk = b.zbelt(x1) + 0.035
-            front = [(x1, zl), (x1, zk - 0.055), (s.apx(zk) - 0.045, zk), (s.apx(zd) - 0.045, zd)]
+            # the roof usually drops toward the screen header: keep the door top as far below the roof edge as at the rear
+            zf = min(zd, b.edge_z(s.apx(zd) - 0.045) + zd - b.edge_z(x0 + 0.25))
+            front = [(x1, zl), (x1, zk - 0.055), (s.apx(zk) - 0.045, zk), (s.apx(zf) - 0.045, zf)]
         else:
             front = [(x1, zl), (x1 + front_top, zd)]
         if skip_front:
@@ -802,26 +837,36 @@ class Ctx:
         rem = s1
         for p in s.patches:                             # lenses, grille recess ... (earlier ones win)
             cm = cutter_mesh(p['prisms'])
-            t = bmesh.new()
-            t.from_mesh(boolean(rem, cm, 'INTERSECT'))
+            pm = boolean(rem, cm, 'INTERSECT')
             rem = boolean(rem, cm, 'DIFFERENCE')
-            if not t.faces:
+            if not pm.polygons:
                 print("  [warn] empty patch", p['mat'])
                 continue
-            faces = t.faces[:]
-            for f in faces:
+            if p['border']:                             # frame ring: the patch minus the same outline shrunk by bw
+                inner = [(pl, inset2d(o, p['bw']), a0, a1) for pl, o, a0, a1 in p['prisms']]
+                inner = [q for q in inner if q[1]]
+                if inner:
+                    cm = cutter_mesh(inner)
+                    ring = bmesh.new()
+                    ring.from_mesh(boolean(pm, cm, 'DIFFERENCE'))
+                    for f in ring.faces:
+                        f.material_index = MI[p['border']]
+                    G.add_bm(ring, flag=1)
+                    pm = boolean(pm, cm, 'INTERSECT')
+            t = bmesh.new()
+            t.from_mesh(pm)
+            for f in t.faces:
                 f.material_index = MI[p['mat']]
-            if p['border']:
-                for f in bmesh.ops.inset_region(t, faces=faces, thickness=p['bw'], use_boundary=True, use_even_offset=False)['faces']:
-                    f.material_index = MI[p['border']]
-            if p['recess']:
-                for f in bmesh.ops.inset_region(t, faces=faces, thickness=0.004, use_boundary=True, use_even_offset=False)['faces']:
-                    f.material_index = MI[p['wall']]
-                t.normal_update()
-                for v in {v for f in faces for v in f.verts}:
+            t.normal_update()
+            if p['recess']:                             # sink the patch and wall in the step round its edge
+                edges = [(e.link_loops[0].vert, e.link_loops[0].link_loop_next.vert) for e in t.edges if e.is_boundary]
+                verts = t.verts[:]
+                rim = {v: t.verts.new(v.co) for v in {v for e in edges for v in e}}
+                for v in verts:
                     v.co -= v.normal * p['recess']
+                for v1, v2 in edges:
+                    t.faces.new((v2, v1, rim[v1], rim[v2])).material_index = MI[p['wall']]
             if p['offset']:
-                t.normal_update()
                 for v in t.verts:
                     v.co += v.normal * p['offset']
             if p['cut_lines']:
@@ -2527,8 +2572,8 @@ def transfer_shell_normals(me, ref):
     rbm.free()
 
 
-AO_DMAX = 1.5          # occluders further away than this do not count; nearer ones count linearly more
-AO_FLOOR = 0.22        # darkest vertex colour
+AO_DMAX = 1.6          # occluders further away than this do not count; nearer ones count more
+AO_FLOOR = 0.18        # darkest vertex colour
 AO_RAYS = 32
 
 
@@ -2587,7 +2632,7 @@ def bake_ao(me, wheels, rays=AO_RAYS):
         for hx, hy, hz in hemi:
             hit = bvh.ray_cast(pos, t * hx + b * hy + n * hz, AO_DMAX)
             if hit[0] is not None:
-                occ += 1.0 - hit[3] / AO_DMAX
+                occ += 1.0 - (hit[3] / AO_DMAX) ** 2
         a = 1.0 - occ / rays
         if skin:
             a = 1.0 - 0.5 * (1.0 - a)
