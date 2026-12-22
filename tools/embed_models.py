@@ -10,7 +10,7 @@ node and material names are left alone because js/vehicles.js finds wheels, moun
 import base64, json, os, subprocess, sys, tempfile
 
 VEHICLES = ["bronco96", "wranglerTJ", "runner5g", "disco2", "cherokeeXJ", "bronco21", "runner3g", "defender90", "willys", "bronco66", "rangeclassic", "runner85"]
-GEAR = ["player", "stick", "goal", "helmet", "glove", "bucket", "bottle", "cone", "disc", "rebounder", "bag", "ball", "trophy"]
+GEAR = ["stick", "goal", "helmet", "glove", "bucket", "bottle", "cone", "disc", "rebounder", "bag", "ball", "trophy"]
 
 def main():
     args = sys.argv[1:]

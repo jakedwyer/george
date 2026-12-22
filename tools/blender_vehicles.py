@@ -1745,8 +1745,120 @@ def spec_bronco66():
     )
 
 
+def soft_top(c, xm, L=0.94, W=0.90):
+    """Fitted canvas top over an open rear body: vinyl windows, piping, and the roof panel rolled back above the player at xm."""
+    b, S, G = c.b, c.S, c.G
+    x0, xr, belt = S['xcb'] + 0.035, b.xr + 0.03, S['belt']
+    zr = b.ztop(S['xcb'] + 0.07) + 0.012                      # sits just proud of the cab roof
+    yb, yt, xt = b.halfw(-1.4) - 0.012, b.top_halfw(-0.2) - 0.02, xr + 0.25
+    ha, hb = xm + L / 2, xm - L / 2
+    sm = lambda a: a * a * (3 - 2 * a)
+    # stations along the car (front to rear) and round the section (driver's rail, over the roof, to the other rail)
+    xs = sorted({round(v, 4) for a, z in ((x0, ha), (ha, hb), (hb, xt)) for v in np.linspace(a, z, 7 if a == ha else 5)}, reverse=True)
+    side = [(0.0, 0), (0.16, 0), (0.30, 0), (0.45, 0), (0.60, 0), (0.75, 0), (0.88, 0)]
+    arc = [(0.88 + 0.12 * math.sin(t), 1 - math.cos(t)) for t in (0.35, 0.8, 1.2)]
+    roof = [0.93 * yt, W / 2, 0.30, 0.12]
+    def pt(x, k, sg):
+        f = (x0 - x) / (x0 - xt)
+        bow = [x0, ha, hb, xt]
+        i = max(j for j in range(3) if x <= bow[j] + 1e-6)
+        sag = 0.013 * math.sin(math.pi * (bow[i] - x) / (bow[i] - bow[i + 1])) ** 2
+        if k < len(side) + len(arc):
+            h, inn = side[k] if k < len(side) else arc[k - len(side)]
+            y = lerp(yb, yt + 0.05, h) - inn * 0.075 - sag * math.sin(math.pi * h)
+            z = belt - 0.012 + h * (zr - 0.03 - belt)
+            xx = x0 + f * (lerp(xr, xt, h) - x0)                # the rear edge leans forward
+        else:
+            y = roof[k - len(side) - len(arc)]
+            z = zr - 0.03 + 0.030 * (1 - (y / yt) ** 2) - sag * 0.9
+            xx = x
+        return Vector((xx, sg * y, z))
+    n = len(side) + len(arc) + len(roof)
+    ks = [(k, 1) for k in range(n)] + [(k, -1) for k in reversed(range(n))]
+    P = [[pt(x, k, sg) for k, sg in ks] for x in xs]
+    m = len(ks)
+    def nrm(i, j):
+        a = P[min(i + 1, len(xs) - 1)][j] - P[max(i - 1, 0)][j]
+        d = P[i][min(j + 1, m - 1)] - P[i][max(j - 1, 0)]
+        q = d.cross(a).normalized()
+        return q if q.dot(P[i][j] - Vector((P[i][j].x, 0, 1.2))) > 0 else -q
+    N = [[nrm(i, j) for j in range(m)] for i in range(len(xs))]
+    kh = len(side) + len(arc) + 1                            # section index of the opening's edge
+    def kind(i, j):
+        k, sg = min(ks[j][0], ks[j + 1][0]), ks[j][1]
+        mid = (xs[i] + xs[i + 1]) / 2
+        if hb < mid < ha and k >= kh:
+            return None                                      # rolled back
+        if 1 <= k < 5 and 1 <= i < len(xs) - 2:
+            return 'glass'
+        return 'canvas'
+    for off, flip in ((0.0, False), (-0.010, True)):
+        V = [[G.v(P[i][j] + N[i][j] * off) for j in range(m)] for i in range(len(xs))]
+        for i in range(len(xs) - 1):
+            for j in range(m - 1):
+                k = kind(i, j)
+                if not k or (k == 'glass' and flip):
+                    continue
+                q = [V[i][j], V[i][j + 1], V[i + 1][j + 1], V[i + 1][j]]
+                f = G.face(q, k)
+                f.normal_update()
+                if (f.normal.dot(N[i][j]) < 0) != flip:
+                    f.normal_flip()
+    lift = lambda i, j, d=0.004: P[i][j] + N[i][j] * d
+    # rear curtain with its own window
+    rows = [[P[-1][j] for j in range(n)], [P[-1][m - 1 - j] for j in range(n)]]
+    zt = rows[0][-1].z
+    ny = 9
+    def rp(a, h):                                            # a: -1..1 across, h: 0..1 up
+        z = lerp(belt - 0.012, zt, h)
+        e = min(range(n), key=lambda q: abs(rows[0][q].z - z))
+        lo = max(0, e - 1) if rows[0][e].z > z else e
+        hi = min(n - 1, lo + 1)
+        t = 0 if hi == lo or rows[0][hi].z == rows[0][lo].z else (z - rows[0][lo].z) / (rows[0][hi].z - rows[0][lo].z)
+        q = rows[0][lo].lerp(rows[0][hi], min(1, max(0, t)))
+        top = zr - 0.03 + 0.030 * (1 - (a * q.y / yt) ** 2)
+        return Vector((q.x - 0.012 * (1 - a * a), a * q.y, min(z, top) if h < 1 else top))
+    aa, hh = [-1, -0.80, -0.55, -0.27, 0, 0.27, 0.55, 0.80, 1], [0, 0.14, 0.32, 0.5, 0.68, 0.82, 0.92, 1]
+    for off, face in ((0.0, -1), (0.010, 1)):
+        V = [[G.v(rp(a, h) + Vector((off, 0, 0))) for a in aa] for h in hh]
+        for i in range(len(hh) - 1):
+            for j in range(len(aa) - 1):
+                k = 'glass' if 1 <= i < 5 and 1 <= j < len(aa) - 2 else 'canvas'
+                if k == 'glass' and face > 0:
+                    continue
+                f = G.face([V[i][j], V[i][j + 1], V[i + 1][j + 1], V[i + 1][j]], k)
+                if f:
+                    f.normal_update()
+                    if f.normal.x * face < 0:
+                        f.normal_flip()
+    # piping round every window, a bound front edge, and the rolled-up panel with its straps
+    for sg in (1, -1):
+        jj = [j for j in range(m) if ks[j][1] == sg and 1 <= ks[j][0] <= 5]
+        jj.sort(key=lambda j: ks[j][0])
+        ii = range(1, len(xs) - 1)
+        loop = [lift(i, jj[0]) for i in ii] + [lift(ii[-1], j) for j in jj[1:]] + [lift(i, jj[-1]) for i in reversed(ii[:-1])] + [lift(1, j) for j in reversed(jj[1:-1])]
+        G.tube(loop, 0.0075, 'canvas', sides=5, closed=True)
+        G.tube([lift(i, 0 if sg > 0 else m - 1, 0.002) for i in range(len(xs))], 0.009, 'trim', sides=5)
+    G.tube([rp(a, hh[1]) for a in aa[1:-1]] + [rp(aa[-2], h) for h in hh[2:6]] + [rp(a, hh[5]) for a in reversed(aa[1:-2])] + [rp(aa[1], h) for h in reversed(hh[2:5])],
+           0.0075, 'canvas', sides=5, closed=True)
+    G.tube([lift(0, j, 0.0) for j in range(m)], 0.010, 'canvas', sides=6)
+    G.tube([lift(len(xs) - 1, j, 0.0) for j in range(m)], 0.010, 'canvas', sides=6)
+    ztop = zr - 0.004
+    for sg in (1, -1):
+        G.tube([(ha, sg * W / 2, ztop - 0.008), (xm, sg * W / 2, ztop - 0.017), (hb, sg * W / 2, ztop - 0.008)], 0.012, 'canvas', sides=6)
+    roll = [(0.042 + 0.006 * math.cos(3 * t), t) for t in np.linspace(0, 2 * math.pi, 11)[:-1]]
+    prof = [(r * math.cos(t), r * 0.86 * math.sin(t)) for r, t in roll]
+    G.sweep([(hb - 0.035, y, ztop + 0.026 + 0.004 * math.sin(y * 9)) for y in np.linspace(-W / 2 - 0.02, W / 2 + 0.02, 12)], prof, 'canvas')
+    G.tube([(ha, -W / 2, ztop), (ha, 0, ztop + 0.012), (ha, W / 2, ztop)], 0.013, 'canvas', sides=6)
+    for y in (-0.27, 0.27):
+        G.sweep([(hb - 0.035 + 0.050 * math.cos(t), y, ztop + 0.026 + 0.044 * math.sin(t)) for t in np.linspace(-0.4, math.pi + 0.4, 9)],
+                [(-0.014, -0.002), (0.014, -0.002), (0.014, 0.003), (-0.014, 0.003)], 'trim', up=(0, 1, 0))
+    for x in (ha + 0.01, hb - 0.03):                          # bows
+        roll_bar(c, x, yt - 0.035, belt - 0.12, ztop - 0.035, r=0.013, mat='trim', fillet=0.09, sides=6)
+
+
 def design_runner85(c):
-    """1985 Toyota 4Runner SR5, rear top removed: tan, three-colour side stripes, chrome bumpers, quad square lamps."""
+    """1985 Toyota 4Runner SR5 with the fitted tan canvas top: three-colour side stripes, chrome bumpers, quad square lamps."""
     S, b, G = c.S, c.b, c.G
     xr, xf, belt, xcb = b.xr, b.xf, S['belt'], S['xcb']
     ez = b.edge_z(0.0)
@@ -1759,7 +1871,7 @@ def design_runner85(c):
            xcb - 0.2, xcb + 0.2)
     c.open_top(xr + 0.04, xcb + 0.005, inset=0.035, r=0.03)
     c.empties['mount'] = (-1.32, 0.0, zf)
-    roll_bar(c, -0.66, 0.60, zf, 1.63, r=0.032, mat='trim', braces=(-1.52, 0.90))
+    soft_top(c, -1.32)
     # shut lines
     zl, zd = 0.56, ez + 0.02
     c.door(-0.40, 0.62, zl, zd, follow=True)
@@ -1813,8 +1925,8 @@ def spec_runner85():
         stations=[xcb - 0.04], x_cowl=0.72, x_head=0.36, z_floor=0.64,
         rim_mat=lambda x, z: 'trim' if (z > belt - 0.01 and xcb + 0.2 < x < 0.75) else 'paint',
         arch=dict(kind='round', r=0.43, zc=0.40, squash=0.95, flare=dict(style='lip', mat='chrome')),
-        interior=dict(seat_back=0.86),
-        colors=dict(paint=(0.56, 0.40, 0.22), rim=((0.80, 0.81, 0.82), 1.0, 0.16),
+        interior=dict(seat_back=0.76, back_h=0.50),
+        colors=dict(paint=(0.56, 0.40, 0.22), canvas=(0.50, 0.365, 0.215), rim=((0.80, 0.81, 0.82), 1.0, 0.16),
                     stripeA=(0.90, 0.60, 0.04), stripeB=(0.85, 0.24, 0.03), stripeC=(0.50, 0.035, 0.03)),
         design=design_runner85,
     )
