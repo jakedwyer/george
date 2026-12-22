@@ -71,12 +71,12 @@ function jerseyTexture(P){
     }
     piping(c,I.jersey.rims,W,H,ink,0.0085*q.sy,r=>r[1]<0.35&&Math.min(Math.abs(r[0]-0.25),Math.abs(r[0]-0.75))<0.09);     // the collar
     // numbers and name
-    const num=String(P.num), text=(t,x,y,hM,maxM,wt)=>{
+    const num=String(P.num), text=(t,x,y,hM,maxM,wt,narrow=1)=>{
       c.save(); c.translate(x,y); c.scale(q.sx/q.sy,1); let s=hM*q.sy/0.70; c.font=`${wt} ${s}px ${JERSEY_FONT}`;
-      const mw=c.measureText(t).width/q.sy; if(mw>maxM){ s*=maxM/mw; c.font=`${wt} ${s}px ${JERSEY_FONT}`; }
+      const mw=c.measureText(t).width/q.sy; if(mw>maxM){ const f=maxM/mw, n=Math.max(narrow,f); c.scale(n,1); s*=f/n; c.font=`${wt} ${s}px ${JERSEY_FONT}`; }      // a long name gets narrower letters before it gets smaller ones
       c.textAlign="center"; c.textBaseline="alphabetic"; c.lineJoin="round"; c.lineWidth=s*0.055; c.strokeStyle=dark; c.strokeText(t,0,0); c.fillStyle=ink; c.fillText(t,0,0); c.restore(); };
     text(num,...q.front(0,I.chestZ),0.175,0.27,"800"); text(num,...q.back(0,I.backZ),0.235,0.32,"800");
-    text(P.name.split(" ").slice(-1)[0].toUpperCase(),...q.back(0,I.nameZ),0.046,0.30,"700");
+    text(P.name.split(" ").slice(-1)[0].toUpperCase(),...q.back(0,I.nameZ),0.054,0.335,"800",0.68);
   });
 }
 function shortsTexture(P){

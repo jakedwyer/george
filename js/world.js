@@ -19,6 +19,15 @@ function slimTexture(t,max){
   const k=max/Math.max(im.width,im.height), c=document.createElement("canvas"); c.width=Math.max(1,Math.round(im.width*k)); c.height=Math.max(1,Math.round(im.height*k));
   c.getContext("2d").drawImage(im,0,0,c.width,c.height); t.image=c; t.needsUpdate=true; return t;
 }
+// before the roughness/metalness texture is dropped, keep its average; without it "metalness 1" turns wood and cloth into black metal
+const _fold=(()=>{ const c=document.createElement("canvas"); c.width=c.height=8; return c.getContext("2d",{willReadFrequently:true}); })();
+function foldRoughMetal(m){
+  const t=m.metalnessMap||m.roughnessMap; if(!t||!t.image)return;
+  try{
+    _fold.clearRect(0,0,8,8); _fold.drawImage(t.image,0,0,8,8); const d=_fold.getImageData(0,0,8,8).data; let g=0,b=0; for(let i=0;i<256;i+=4){ g+=d[i+1]; b+=d[i+2]; }
+    if(m.roughnessMap)m.roughness*=g/64/255; if(m.metalnessMap)m.metalness*=b/64/255;
+  }catch(e){ m.metalness=0; }
+}
 function prepModel(root,{slim=LOWFX}={}){
   root.traverse(o=>{
     if(!o.isMesh)return;
@@ -28,6 +37,7 @@ function prepModel(root,{slim=LOWFX}={}){
       if(m.map)m.map.anisotropy=ANISO;
       if(m.transmission>0){ m.transmission=0; m.transparent=true; m.opacity=Math.min(m.opacity,0.35); m.depthWrite=false; }      // glass without a second scene pass
       if(slim){
+        foldRoughMetal(m);
         for(const k of ["normalMap","roughnessMap","metalnessMap","aoMap"])if(m[k]){ m[k].dispose(); m[k]=null; }
         if(m.map)slimTexture(m.map,FAST?256:512);
         m.needsUpdate=true;

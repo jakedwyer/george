@@ -100,7 +100,7 @@ wall('GreenChair_01', 'hall', 'N', 150, gap=6)
 t = wall('side_table_tall_01', 'hall', 'N', 330, gap=3); put('jug_01', t['x'], t['y'], 0.6, z=top('side_table_tall_01'))
 hang('ornate_mirror_01', 'hall', 'E', 952, 180)
 put('wicker_basket_01', 132, 1180, 0.2, s=1.3); put('potted_plant_01', 112, 2238, 0, s=1.2)
-hang('hanging_picture_frame_01', 'hall', 'W', 1590, 185)
+hang('hanging_picture_frame_01', 'hall', 'W', 1790, 185)      # over the bench, between the windows
 put('lax:goal', 430, 2112, PI/2, s=0.75, goal=True)
 put('lax:stick', 72, 1700, PI/2, lean=0.2); put('lax:stick', 72, 1722, PI/2, lean=0.26); put('lax:stick', 72, 1880, PI/2, lean=0.22)
 put('lax:bag', 128, 1640, PI/2); put('lax:bucket', 250, 2235, 0); put('lax:ball', 300, 2190); put('lax:ball', 560, 2240); put('lax:ball', 120, 1100)
