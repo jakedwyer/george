@@ -304,6 +304,9 @@ MATDEF = {
     "cleats":     ((0.020, 0.020, 0.024), 0.0, 0.40, {}),
     "sole":       ((0.82, 0.82, 0.82), 0.0, 0.55, {}),
     "number":     ((0.90, 0.90, 0.90), 0.0, 0.80, {}),
+    "liner":      ((0.022, 0.022, 0.025), 0.0, 0.95, {}),
+    "palm":       ((0.035, 0.035, 0.040), 0.0, 0.75, {}),
+    "eyes":       ((0.9, 0.9, 0.9), 0.0, 0.12, {}),
     "faceShadow": ((0.012, 0.010, 0.009), 0.0, 0.95, {}),
     # stick
     "shaft":      ((0.62, 0.64, 0.68), 1.0, 0.32, {}),
@@ -410,8 +413,9 @@ J = {
 HEAD_C = V((0.012, 0, 1.694))          # helmet / head centre (helmet top lands on z = 1.83)
 
 # ---------------------------------------------------------------------------------- helmet
-def helmet_geos():
-    """Lacrosse helmet in head space (origin = head centre, +X front, +Z up)."""
+def helmet_geos(hollow=False):
+    """Lacrosse helmet in head space (origin = head centre, +X front, +Z up).
+    hollow: leave room for a real head, with a dark foam liner inside instead of a filled-in face."""
     G = []
     tau = radians(14)                                   # the face opening looks slightly downward
     P = V((cos(tau), 0, -sin(tau))); U = V((sin(tau), 0, cos(tau))); L = Y
@@ -447,7 +451,7 @@ def helmet_geos():
     for s in S:
         rings.append([shell(dirv(lerp(a_open(ps), pi, s), ps)) for ps in lon])
     g = skin(rings, "helmet", cap1=shell(-P), sharp=55)
-    cut_plane(g, BOT_CO, BOT_NO, fill=True)
+    cut_plane(g, BOT_CO, BOT_NO, fill=not hollow)
     G.append(g)
     bvh = BVHTree.FromBMesh(g.bm)
     def on_shell(d, off):                               # point on the actual shell mesh (for thin decals)
@@ -456,9 +460,18 @@ def helmet_geos():
         return hit + nrm * off if hit is not None else shell(d, off)
 
     # ---- dark face / liner blob filling the opening (keeps the inside from being see-through)
-    g = ball((0, 0, 0), 1.0, "faceShadow", n=10, m=6, scale=(RXF * 0.89, RY * 0.89, RZT * 0.89), axis='X')
-    cut_plane(g, BOT_CO + V((0, 0, 0.004)), BOT_NO, fill=True)
-    G.append(g)
+    if hollow:
+        rings = [[shell(dirv(lerp(a_open(ps), pi, s), ps), -0.009 - 0.004 * smooth(0, 0.1, s)) for ps in lon] for s in S[::2]]
+        g = skin(rings, "liner", cap1=shell(-P, -0.013), orient=None, sharp=None)
+        orient_faces(g.bm, 'auto'); bmesh.ops.reverse_faces(g.bm, faces=g.bm.faces[:])
+        cut_plane(g, BOT_CO, BOT_NO, fill=False)
+        G.append(g)
+        for s in (1, -1):                               # cheek pads either side of the jaw
+            G.append(ball((0.046, s * 0.074, -0.060), 1.0, "liner", n=10, m=6, scale=(0.028, 0.013, 0.026)))
+    else:
+        g = ball((0, 0, 0), 1.0, "faceShadow", n=10, m=6, scale=(RXF * 0.89, RY * 0.89, RZT * 0.89), axis='X')
+        cut_plane(g, BOT_CO + V((0, 0, 0.004)), BOT_NO, fill=True)
+        G.append(g)
 
     # ---- visor: brow plate + brim following the top edge of the opening
     PV = radians(76); rings = []

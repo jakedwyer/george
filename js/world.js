@@ -201,8 +201,8 @@ function buildYard(){
 function buildTrack(){
   const half=TRACK_W/2;
   // turf: a roll of practice turf laid through the house and across the lawn, mown-stripe banding along it
-  const turf=decalMat(surf("turf",{lm:"A",rough:1,ns:1,vcol:true,env:0.35}),1);
-  ground(ribbonGeo(-half,half,0.7,{tile:92,bands:12}),turf,1);
+  const turf=decalMat(surf("turf",{lm:"A",rough:0.86,ns:1.1,vcol:true,env:0.45,color:0xffffff}),1);
+  ground(ribbonGeo(-half,half,0.7,{tile:74,bands:12}),turf,1);
   // rubber edging under the sidelines so the roll has a visible edge on wood and tile
   const edge=decalMat(baked(new THREE.MeshStandardMaterial({color:0x121412,roughness:0.9}),"A"),1);
   ground(ribbonGeo(-half-5,-half,0.75),edge,1); ground(ribbonGeo(half,half+5,0.75),edge,1);

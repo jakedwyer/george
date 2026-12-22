@@ -77,7 +77,8 @@ const HIFI=!FAST&&!MOBILE&&!!window.POST;       // desktop tier: MSAA HDR buffer
 const LOWFX=FAST||MOBILE;                       // skip normal maps on props, lighter shadows
 const canvas=$("game");
 const renderer=new THREE.WebGLRenderer({canvas,antialias:!HIFI&&!FAST,powerPreference:"high-performance"});
-renderer.setPixelRatio(FAST?0.6:Math.min(devicePixelRatio,MOBILE?1.5:2));
+const RES=(()=>{ const top=Math.min(devicePixelRatio||1,2), cur=FAST?0.6:MOBILE?Math.min(top,1.5):top; return {cur,max:FAST?cur:top,min:FAST?cur:MOBILE?0.9:Math.max(0.7,top*0.5),cap:9,sum:0,n:0,bad:0,good:0,lock:FAST}; })();
+renderer.setPixelRatio(RES.cur);
 renderer.setSize(innerWidth,innerHeight);
 renderer.shadowMap.enabled=!FAST;
 renderer.shadowMap.type=THREE.PCFSoftShadowMap;
@@ -262,6 +263,16 @@ function renderFrame(){
     composer.render();
   } else { renderer.toneMappingExposure=EXPO.cur; renderer.render(scene,camera); }
 }
+/* Hold the frame rate by trading resolution: two slow seconds in a row drop it a notch, and six smooth ones win a notch
+   back, but never again to a size that has already proved too heavy for this device. */
+function tuneRes(ms){
+  if(RES.lock||ms>250)return;                             // a tab switch or a loading hitch says nothing about speed
+  RES.sum+=ms; RES.n++; if(RES.sum<1000)return;
+  const avg=RES.sum/RES.n; RES.sum=RES.n=0;
+  if(avg>21){ RES.good=0; if(++RES.bad>=2&&RES.cur>RES.min){ RES.bad=0; RES.cap=RES.cur; setRes(Math.max(RES.min,RES.cur*0.85)); } }
+  else { RES.bad=0; if(++RES.good>=6){ RES.good=0; const up=Math.min(RES.max,RES.cur*1.17); if(up>RES.cur+0.02&&up<RES.cap-0.02)setRes(up); } }
+}
+function setRes(r){ RES.cur=r; renderer.setPixelRatio(r); if(composer)composer.setPixelRatio(r); onResize(); }
 function onResize(){
   renderer.setSize(innerWidth,innerHeight);
   camera.aspect=innerWidth/innerHeight;

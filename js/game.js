@@ -44,18 +44,16 @@ ICON.stick=ICON.swing;
 const icon=name=>`<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICON[name]||""}</svg>`;
 document.querySelectorAll("[data-icon]").forEach(el=>{ el.outerHTML=icon(el.dataset.icon); });
 const PU_ICON={star:"star",rocket:"rocket",grip:"grip",swing:"swing",storm:"storm"};
-if(TOUCH){ document.querySelectorAll(".touchOnly").forEach(el=>el.style.display=""); }
 
 /* ---------------- GAME STATE ---------------- */
 const game={
   phase:"load", paused:false, demo:false,
   cars:[], balls:[], groundBalls:[],
   shake:0, raceT:0, finishCount:0, countT:0, gbTimer:0, orbit:0, finishT:0, hitStop:0, t:0,
-  selPlayer:+store.get("player",0)||0, selCar:+store.get("car",0)||0,
-  easy:store.get("easy","1")!=="0", touchScheme:store.get("touch","dpad"), autoGas:false,
+  selPlayer:Math.max(0,PLAYERS.findIndex(P=>P.name===store.get("racer",""))), selCar:+store.get("car",0)||0,
+  easy:store.get("easy","1")!=="0", touchScheme:store.get("touchStyle","stick"), touch:TOUCH,
   music:"menu", result:null,
 };
-if(game.selPlayer>=PLAYERS.length)game.selPlayer=0;
 if(game.selCar>=CARS.length)game.selCar=0;
 const stats={ wins:+store.get("wins",0)||0, races:+store.get("races",0)||0, best:+store.get("best",0)||0, bestLap:+store.get("bestLap",0)||0, goals:+store.get("goals",0)||0 };
 const RIG_SCALE=1.14;                          // rigs are drawn a touch over scale so they read from the chase camera
@@ -77,7 +75,7 @@ function showScreen(name){
   for(const [k,s] of Object.entries(screens))s.classList.toggle("active",k===name);
   const racing=!name||name==="pause";
   $("hud").classList.toggle("active",racing&&!game.demo);
-  $("touchUI").classList.toggle("active",TOUCH&&!name&&!game.demo);
+  $("touchUI").classList.toggle("active",game.touch&&!name&&!game.demo);
   NAV.cur=null; document.querySelectorAll(".focus").forEach(e=>e.classList.remove("focus"));
   if(name&&name!=="load"){
     const s=screens[name]; setFocus(s.querySelector(".card.sel")||s.querySelector("[data-default]")||s.querySelector(".btn"));
@@ -118,11 +116,12 @@ addEventListener("pointermove",e=>{ if(e.pointerType==="mouse"&&(Math.abs(e.move
 /* ---------------- MENUS ---------------- */
 const CAR_SHORT={bronco96:"'96 Bronco",wranglerTJ:"Wrangler TJ",runner5g:"4Runner TRD",disco2:"Discovery II",cherokeeXJ:"Cherokee XJ",bronco21:"'21 Bronco",
   runner3g:"'97 4Runner",defender90:"Defender 90",willys:"Willys CJ-5",bronco66:"'66 Bronco",rangeclassic:"Range Rover",runner85:"'85 4Runner"};
+const lightHex=h=>{ const n=parseInt(h.slice(1),16); return (n>>16)*0.3+(n>>8&255)*0.59+(n&255)*0.11>190; };
 function buildMenus(){
   $("playerGrid").innerHTML=PLAYERS.map((p,i)=>`
     <div class="card" data-i="${i}">
-      <div class="helm" style="background:${p.color}">${icon("helmet")}</div>
-      <div><div class="nm${p.name.length>15?" long":""}">${p.name}</div><div class="sub">${p.team}</div></div>
+      <div class="helm" style="background:${p.kit.jersey};color:${p.kit.trim};border-color:${p.kit.trim}">${p.num}</div>
+      <div><div class="fn">${p.name.split(" ")[0]}</div><div class="nm${p.name.split(" ")[1].length>10?" long":""}">${p.name.split(" ").slice(1).join(" ")}</div><div class="sub">${p.kit.short||p.kit.name}</div></div>
       <div class="tick">${icon("check")}</div>
     </div>`).join("");
   $("carGrid").innerHTML=CARS.map((c,i)=>`
@@ -142,13 +141,14 @@ function refreshSel(){
   $("carGrid").querySelectorAll(".card").forEach(el=>el.classList.toggle("sel",+el.dataset.i===game.selCar));
   const P=PLAYERS[game.selPlayer], C=CARS[game.selCar], R=RARITY[C.rarity];
   $("pPrevName").textContent=P.name;
-  $("pPrevTeam").textContent=[P.pos,P.team].filter(Boolean).join(" · ");
+  $("pPrevTeam").textContent=[P.pos,P.kit.name].filter(Boolean).join(" · ");
+  $("pPrevNum").textContent=P.num; $("playerScreen").style.setProperty("--kit",lightHex(P.kit.jersey)?P.kit.trim:P.kit.jersey); $("carScreen").style.setProperty("--kit",C.body);
   $("pPrevPerk").textContent=P.perk; $("pPrevTip").textContent=P.tip;
   $("cPrevName").textContent=C.name;
   $("cPrevRar").textContent=R.label; $("cPrevRar").style.background=R.color;
   $("cPrevSpec").textContent=C.onlyOne?"The only one in the world! Starts at Stick 3.":"";
   $("cPrevBars").innerHTML=[["SPEED",C.speed],["TURNING",C.handling],["TOUGH",C.tough]].map(([n,v])=>`<div>${n}</div><div class="bar"><i style="width:${Math.round(v*100)}%"></i></div>`).join("");
-  store.set("player",game.selPlayer); store.set("car",game.selCar);
+  store.set("racer",P.name); store.set("car",game.selCar);
   updatePreviews();
 }
 function refreshToggles(){
@@ -160,7 +160,6 @@ function refreshToggles(){
   $("touchUI").classList.toggle("scheme-dpad",game.touchScheme==="dpad");
   $("touchUI").classList.toggle("scheme-stick",game.touchScheme==="stick");
   $("touchUI").classList.toggle("easy",game.easy);
-  game.autoGas=game.touchScheme==="stick";
   const bits=[];
   if(stats.wins)bits.push(`${icon("trophy")}<span>Wins <b>${stats.wins}</b></span>`);
   if(stats.goals)bits.push(`${icon("goal")}<span>Goals <b>${stats.goals}</b></span>`);
@@ -187,7 +186,7 @@ click("btnGarage",gotoPlayers); click("btnHome",gotoTitle,"back"); click("btnQui
 click("btnResume",()=>togglePause(),"back"); click("btnPause",()=>togglePause());
 for(const id of ["btnMusic","btnMusic2"])click(id,()=>{ AUDIO.setMusic(!AUDIO.musicOn); if(AUDIO.musicOn)AUDIO.music(game.music); refreshToggles(); });
 for(const id of ["btnSfx","btnSfx2"])click(id,()=>{ AUDIO.setSfx(!AUDIO.sfxOn); refreshToggles(); });
-click("btnScheme",()=>{ game.touchScheme=game.touchScheme==="dpad"?"stick":"dpad"; store.set("touch",game.touchScheme); refreshToggles(); });
+click("btnScheme",()=>{ game.touchScheme=game.touchScheme==="dpad"?"stick":"dpad"; store.set("touchStyle",game.touchScheme); refreshToggles(); });
 function togglePause(){
   if(game.demo||(game.phase!=="race"&&game.phase!=="countdown"))return;
   game.paused=!game.paused;
@@ -199,10 +198,23 @@ document.addEventListener("visibilitychange",()=>{ if(document.hidden&&!game.pau
 const firstGesture=()=>{ if(AUDIO.ensure())AUDIO.music(game.music); };
 addEventListener("pointerdown",firstGesture); addEventListener("keydown",firstGesture);
 
+/* ---------------- WHICH CONTROLS? ----------------
+   Tablets and phones get the joystick, desktops get the arrow keys. A finger on the glass switches to the joystick and
+   an arrow key switches back, so a touchscreen laptop or an iPad with a keyboard always shows what is being used. */
+function setInputMode(touch){
+  if(game.touch===touch)return;
+  game.touch=touch; document.body.classList.toggle("touch",touch);
+  $("touchUI").classList.toggle("active",touch&&!curScreen&&!game.demo);
+  if(!touch){ input.joyActive=false; input.steer=0; input.throttle=null; }
+}
+addEventListener("pointerdown",e=>{ if(e.pointerType==="touch")setInputMode(true); },true);
+
 /* ---------------- KEYBOARD ---------------- */
+const DRIVE_KEYS=["arrowup","arrowdown","arrowleft","arrowright","w","a","s","d"];
 addEventListener("keydown",e=>{
   const k=e.key.toLowerCase();
   if([" ","arrowup","arrowdown","arrowleft","arrowright"].includes(k))e.preventDefault();
+  if(DRIVE_KEYS.includes(k))setInputMode(false);
   if(e.repeat)return;
   keys[k]=true;
   if(curScreen){                                    // a menu is up
@@ -248,52 +260,56 @@ function pollGamepad(dt){
 
 /* ---------------- 3D PREVIEWS (pick screens) ---------------- */
 // a small photo studio: the room panorama for reflections, one soft key light, a satin floor
-function makePreview(canvasEl){
+function makePreview(canvasEl,rimK=1){
   const r=new THREE.WebGLRenderer({canvas:canvasEl,antialias:true,alpha:true});
   r.setPixelRatio(Math.min(devicePixelRatio,MOBILE?1.5:2));
-  r.outputColorSpace=THREE.SRGBColorSpace; r.toneMapping=THREE.ACESFilmicToneMapping; r.toneMappingExposure=0.6;
+  r.outputColorSpace=THREE.SRGBColorSpace; r.toneMapping=THREE.ACESFilmicToneMapping; r.toneMappingExposure=0.58;
   r.shadowMap.enabled=!FAST; r.shadowMap.type=THREE.PCFSoftShadowMap; r.useLegacyLights=false;
   const s=new THREE.Scene();
-  const cam=new THREE.PerspectiveCamera(30,1,1,900);
+  const cam=new THREE.PerspectiveCamera(26,1,1,900);
   let env=null;
   if(ENV.srcRoom){ try{ const pm=new THREE.PMREMGenerator(r); env=pm.fromEquirectangular(ENV.srcRoom).texture; pm.dispose(); }catch(e){ console.warn(e); } }
-  const key=new THREE.DirectionalLight(0xfff3df,2.5); key.position.set(70,150,95);
-  key.castShadow=true; key.shadow.mapSize.set(1024,1024); key.shadow.normalBias=1.2; key.shadow.bias=-0.0004; key.shadow.radius=3;
-  key.shadow.camera.left=-90;key.shadow.camera.right=90;key.shadow.camera.top=90;key.shadow.camera.bottom=-90;
-  const rim=new THREE.DirectionalLight(0xcfe2ff,1.4); rim.position.set(-100,70,-80);
-  s.add(key,rim);
+  // a photographer's three lights: a warm key high on one side, a cool edge light behind each shoulder
+  const key=new THREE.DirectionalLight(0xfff1dc,3.4); key.position.set(95,130,34);
+  key.castShadow=true; key.shadow.mapSize.set(MOBILE?1024:2048,MOBILE?1024:2048); key.shadow.normalBias=0.7; key.shadow.bias=-0.0004; key.shadow.radius=4;
+  key.shadow.camera.left=-60;key.shadow.camera.right=60;key.shadow.camera.top=60;key.shadow.camera.bottom=-60;
+  const rim=new THREE.DirectionalLight(0xbfd8ff,3.6*rimK); rim.position.set(-80,70,-90);
+  const rim2=new THREE.DirectionalLight(0xffd2a8,2.0*rimK); rim2.position.set(-90,50,90);
+  s.add(key,rim,rim2);
   if(!env)s.add(new THREE.HemisphereLight(0xffffff,0x8a8f98,1.8));
-  const floor=new THREE.Mesh(new THREE.CylinderGeometry(58,60,4,72),new THREE.MeshStandardMaterial({color:0x1a1e25,roughness:0.42,metalness:0,envMap:env,envMapIntensity:0.6}));
-  floor.position.y=-2; floor.receiveShadow=true; s.add(floor);
-  const ring=new THREE.Mesh(new THREE.TorusGeometry(55,0.9,8,72),new THREE.MeshStandardMaterial({color:0xffffff,emissive:0xffffff,emissiveIntensity:1.6,roughness:.4}));
-  ring.rotation.x=Math.PI/2; ring.position.y=0.3; s.add(ring);
+  // the floor is a pool of light that fades out before any edge can show
+  const pool=canvasTex(256,256,(c,w,h)=>{ const g=c.createRadialGradient(w/2,h/2,0,w/2,h/2,w/2); g.addColorStop(0,"#fff"); g.addColorStop(0.35,"#a8a8a8"); g.addColorStop(1,"#000"); c.fillStyle=g; c.fillRect(0,0,w,h); },{srgb:false});
+  const floor=new THREE.Mesh(new THREE.CircleGeometry(92,64),new THREE.MeshStandardMaterial({color:0x2a3039,roughness:0.5,metalness:0,envMap:env,envMapIntensity:0.25,alphaMap:pool,transparent:true}));
+  floor.rotation.x=-Math.PI/2; floor.receiveShadow=true; s.add(floor);
   const holder=new THREE.Group(); s.add(holder);
-  return {r,s,cam,holder,ring,env,canvas:canvasEl,anim:null};
+  return {r,s,cam,holder,floor,env,canvas:canvasEl,anim:null};
 }
 let pPrev=null,cPrev=null;
+// the canvas covers the screen; slide the picture so the hero stands in the clear side (upright screens: in the top half)
 function sizePreviews(){
   for(const p of [pPrev,cPrev]){
     if(!p)continue; const w=p.canvas.parentElement.clientWidth, h=p.canvas.parentElement.clientHeight;
-    if(w>0&&h>0){ p.r.setSize(w,h,false); p.cam.aspect=w/h; p.cam.updateProjectionMatrix(); }
+    if(w>0&&h>0){ p.r.setSize(w,h,false); p.cam.aspect=w/h;
+      if(w>h)p.cam.setViewOffset(w,h,-w*0.275,h*0.085,w,h); else p.cam.setViewOffset(w,h,0,h*(p===cPrev?0.25:0.265),w,h);
+      p.cam.zoom=w>h?0.93*Math.min(1,(w/h)/1.5):p===cPrev?Math.min(0.62,(w/h)*0.72):Math.min(0.54,(w/h)*0.63); p.cam.updateProjectionMatrix(); }
   }
 }
 function updatePreviews(){
   if(game.phase!=="players"&&game.phase!=="cars")return;
-  if(!pPrev){ pPrev=makePreview($("playerPrev")); cPrev=makePreview($("carPrev")); sizePreviews(); }
+  if(!pPrev){ pPrev=makePreview($("playerPrev")); cPrev=makePreview($("carPrev"),0.3); }
+  sizePreviews();
   const P=PLAYERS[game.selPlayer], C=CARS[game.selCar];
   if(game.phase==="players"){
     pPrev.holder.clear(); pPrev.t=0;
-    const fig=buildStandingDriver(P,36,{env:pPrev.env,envK:0.7}), pl=fig.userData.player; pPrev.holder.add(fig);
-    let next=1.6;
-    pPrev.anim=dt=>{ next-=dt; if(next<=0){ next=3.4; pl.throwT=1; } animPlayer(pl,{dt,steer:0,hasBall:true}); };
-    pPrev.ring.material.color.set(P.color); pPrev.ring.material.emissive.set(P.color);
-    pPrev.cam.position.set(96,52,96); pPrev.cam.lookAt(0,36,0);
+    const fig=buildStandingDriver(P,36,{env:pPrev.env,envK:0.8}), pl=fig.userData.player; pPrev.holder.add(fig);
+    let next=1.8, cheer=1;
+    pPrev.anim=dt=>{ next-=dt; if(next<=0){ next=3.6; if(cheer++%3===2)pl.cheerT=1; else pl.throwT=1; } animPlayer(pl,{dt,steer:0,hasBall:true}); };
+    pPrev.cam.position.set(158,50,62); pPrev.cam.lookAt(0,34.5,0);
   } else {
     cPrev.holder.clear(); cPrev.t=0;
-    const v=buildVehicle(C,P,{env:cPrev.env,envK:0.7}); v.group.scale.setScalar(1.25); cPrev.holder.add(v.group);
+    const v=buildVehicle(C,P,{env:cPrev.env,envK:0.8}); v.group.scale.setScalar(1.42); cPrev.holder.add(v.group);
     cPrev.anim=dt=>animPlayer(v.driver,{dt,steer:0,hasBall:true});
-    cPrev.ring.material.color.set(RARITY[C.rarity].color); cPrev.ring.material.emissive.set(RARITY[C.rarity].color);
-    cPrev.cam.position.set(72,38,72); cPrev.cam.lookAt(0,17,0);
+    cPrev.cam.position.set(158,46,122); cPrev.cam.lookAt(0,21,0);
   }
 }
 addEventListener("resize",()=>setTimeout(sizePreviews,60));
@@ -601,7 +617,7 @@ function updateCar(c,dt){
     const dSteer=input.dragActive?input.dragSteer:0;                      // touch: drag anywhere to turn
     steer=clamp(c.kSteer+jSteer+gSteer+dSteer,-1,1);
     throttle=kThr!==null?kThr:(jThr!==null?jThr:(gThr!==null?gThr:0));
-    if((game.easy||(TOUCH&&game.autoGas))&&throttle===0&&kThr===null&&gThr===null)throttle=1;   // auto-gas unless braking
+    if(game.easy&&throttle===0&&kThr===null&&gThr===null)throttle=1;                     // Kid Mode drives itself unless braking
     drift=!!(keys["shift"]||(input.gp&&input.gpDrift));
     if(keys[" "]||keys["x"]||(input.gp&&input.gpThrowEdge))tryThrow(c);
     if(input.gp&&input.gpItemEdge)useItem(c);
@@ -1004,10 +1020,11 @@ function updateCamera(dt){
     const th=p.a+Math.PI*0.2+game.orbit;
     dx=p.x+Math.cos(th)*120; dz=p.y+Math.sin(th)*120; dy=46; lx=p.x; ly=24; lz=p.y; k=3; fov=46;
   } else {
-    const boost=p.boostGlow>0.1||p.fx.rocket>0, back=(game.easy?100:92)+(boost?12:0), up=(game.easy?54:47)+p.h*0.5;
-    dx=p.x-hx*back; dz=p.y-hy*back; dy=up;
-    lx=p.x+hx*64; ly=22+p.h*0.6; lz=p.y+hy*64;
-    fov=60+(boost?9:0)+clamp(p.speed01||0,0,1)*4;
+    const boost=p.boostGlow>0.1||p.fx.rocket>0, back=(game.easy?90:82)+(boost?10:0), up=(game.easy?47:41)+p.h*0.5;
+    // the camera eases after the rig, so at speed it trails by v/k; give most of that back or the rig shrinks into the distance
+    dx=p.x-hx*back+p.vx/k*0.8; dz=p.y-hy*back+p.vy/k*0.8; dy=up;
+    lx=p.x+hx*64; ly=23+p.h*0.6; lz=p.y+hy*64;
+    fov=58+(boost?9:0)+clamp(p.speed01||0,0,1)*4;
   }
   const q=camInside(dx,dz,p.ti,26); if(q){ dx=q[0]; dz=q[1]; }
   const kk=Math.min(1,k*dt), kl=Math.min(1,(k+1.5)*dt);
@@ -1063,10 +1080,12 @@ function addMsg(text,color){
 }
 /* coaching bubbles: each tip shows once a race, and only the first few races */
 const COACH={
-  steer:()=>game.easy?(TOUCH?"Hold the arrows to steer. Your rig drives itself!":"Steer with A and D. Your rig drives itself!"):(TOUCH?"Hold GAS to go and the arrows to steer.":"W is gas. A and D steer."),
-  throw:()=>TOUCH?"Tap THROW to hit the racer ahead!":"Press SPACE to hit the racer ahead!",
-  item:()=>TOUCH?"Tap your power-up to use it!":"Press E to use your power-up!",
-  goal:()=>TOUCH?"Tap THROW to shoot at the net!":"Press SPACE to shoot at the net!",
+  steer:()=>{ const pad=game.touchScheme==="dpad";
+    if(game.easy)return game.touch?(pad?"Hold the arrows to steer. Your rig drives itself!":"Slide the joystick to steer. Your rig drives itself!"):"Steer with the left and right arrow keys. Your rig drives itself!";
+    return game.touch?(pad?"Hold GAS to go and the arrows to steer.":"Push the joystick up to go. Slide it to steer."):"Up arrow is gas. Left and right arrows steer."; },
+  throw:()=>game.touch?"Tap THROW to hit the racer ahead!":"Press SPACE to hit the racer ahead!",
+  item:()=>game.touch?"Tap your power-up to use it!":"Press E to use your power-up!",
+  goal:()=>game.touch?"Tap THROW to shoot at the net!":"Press SPACE to shoot at the net!",
   empty:()=>"Out of balls! Drive over the yellow ground balls.",
 };
 const coachS={cur:null,until:0,seen:{}};
@@ -1128,13 +1147,13 @@ function updateHUD(dt){
   const slot=$("itemSlot"), tI=$("tItem");
   if(p.roll>0){
     const f=Math.floor(game.t*13)%POWERUP_IDS.length;
-    if(hudCache.item!=="roll"+f){ hudCache.item="roll"+f; slot.className="roll"; tI.classList.remove("has"); setItemIcon(POWERUP_IDS[f]); $("itemNm").textContent=""; sfx("tick"); }
+    if(hudCache.item!=="roll"+f){ hudCache.item="roll"+f; slot.className="roll"; tI.classList.remove("has"); setItemIcon(POWERUP_IDS[f]); $("itemNm").textContent=$("tItemNm").textContent=""; sfx("tick"); }
   } else {
     const ik=p.item||"";
     if(hudCache.item!==ik){
       hudCache.item=ik; slot.className=p.item?"has":""; tI.classList.toggle("has",!!p.item); setItemIcon(p.item);
       const col=p.item?POWERUPS[p.item].color:""; slot.style.setProperty("--ic",col); tI.style.setProperty("--ic",col);
-      $("itemNm").textContent=p.item?POWERUPS[p.item].name:"";
+      $("itemNm").textContent=$("tItemNm").textContent=p.item?POWERUPS[p.item].name:"";
     }
   }
   const rk=order.map(c=>c.player.name+(c.finished?"F":"")).join("|");
@@ -1208,7 +1227,7 @@ function simStep(dt){
 }
 function tick(now){
   requestAnimationFrame(tick);
-  const dt=Math.min(0.033,Math.max(0.001,(now-last)/1000)); last=now;
+  const real=now-last, dt=Math.min(0.033,Math.max(0.001,real/1000)); last=now;
   pollGamepad(dt);
   const ph=game.phase;
   if(ph==="load")return;
@@ -1228,8 +1247,9 @@ function tick(now){
     updateCamera(dt);
     const p=ME();
     if(p)AUDIO.engine(p.speed01||0,(game.phase==="race"||game.phase==="countdown")&&!p.finished);
-    if(p&&(game.phase==="race"||game.phase==="countdown"||game.phase==="finish"))updateHUD(dt);
+    if(p&&(game.phase==="race"||game.phase==="countdown"||game.phase==="finish")){ updateHUD(dt); if(!game.touch)litArrows(); }
   }
+  if(ph==="race"&&!game.paused)tuneRes(real);
   renderFrame();
 }
 
@@ -1246,8 +1266,16 @@ function aimThrowAt(cx,cy){
 canvas.addEventListener("pointerdown",e=>{ if(e.pointerType==="mouse"&&!curScreen)aimThrowAt(e.clientX,e.clientY); });
 const useMyItem=e=>{ if(e){e.preventDefault();e.stopPropagation();} const p=ME(); if(p&&!game.paused)useItem(p); };
 $("itemSlot").addEventListener("pointerdown",useMyItem);
+// arrow keys drawn on screen for desktop: they light up with the real keys, and a mouse can hold them down too
+document.querySelectorAll("#arrowPad [data-arrow]").forEach(el=>{
+  const k=el.dataset.arrow, up=()=>{ if(el._held){ el._held=false; keys[k]=false; } };
+  el.addEventListener("pointerdown",e=>{ if(e.pointerType==="touch")return; e.preventDefault(); e.stopPropagation(); el._held=true; keys[k]=true; try{el.setPointerCapture(e.pointerId);}catch(_){} });
+  el.addEventListener("pointerup",up); el.addEventListener("pointercancel",up); el.addEventListener("lostpointercapture",up);
+});
+const ARROW_EL=[["arrowup","w"],["arrowdown","s"],["arrowleft","a"],["arrowright","d"]].map(k=>[document.querySelector(`#arrowPad [data-arrow=${k[0]}]`),...k]);
+function litArrows(){ for(const [el,k,alt] of ARROW_EL){ const on=!!(keys[k]||keys[alt]); if(el._on!==on){ el._on=on; el.classList.toggle("on",on); } } }
+
 (function setupTouchUI(){
-  if(!TOUCH)return;
   const bind=(el,down,up)=>{
     const active=new Set();
     const on=e=>{ e.preventDefault(); active.add(e.pointerId); el.classList.add("on"); down(e); try{el.setPointerCapture(e.pointerId);}catch(_){} };
@@ -1258,36 +1286,46 @@ $("itemSlot").addEventListener("pointerdown",useMyItem);
   document.querySelectorAll("#touchUI .tbtn[data-key]").forEach(el=>{ const k=el.dataset.key; bind(el,()=>{keys[k]=true;},()=>{keys[k]=false;}); });
   bind($("tThrow"),()=>{ const p=ME(); if(p&&game.phase==="race"&&!game.paused)tryThrow(p); },()=>{});
   bind($("tItem"),()=>useMyItem(),()=>{});
-  // virtual analog stick: appears where the thumb lands, steers by x, brakes when pulled back
+
+  /* THE JOYSTICK. It rests in the bottom left corner, always on show. Put a thumb down anywhere on the left half and it
+     jumps there. Left and right steer, the further the sharper; up is gas; pulled back it brakes, then reverses. If the
+     thumb slides past the rim the whole stick follows, so steering back the other way answers straight away. */
   const zone=$("joyZone"), base=$("joyBase"), knob=$("joyKnob");
-  const R=58; let jid=null, ox=0, oy=0;
-  const setKnob=(dx,dy)=>{ knob.style.transform=`translate(${dx}px,${dy}px)`; };
+  let jid=null, ox=0, oy=0, R=58;
+  const place=()=>{ const z=zone.getBoundingClientRect(); base.style.left=(ox-z.left)+"px"; base.style.top=(oy-z.top)+"px"; };
+  const read=(cx,cy)=>{
+    let dx=cx-ox, dy=cy-oy, d=Math.hypot(dx,dy);
+    if(d>R*1.12){ const k=(d-R*1.12)/d; ox+=dx*k; oy+=dy*k; place(); dx=cx-ox; dy=cy-oy; d=Math.hypot(dx,dy); }
+    if(d>R){ dx*=R/d; dy*=R/d; }
+    knob.style.transform=`translate(${dx.toFixed(1)}px,${dy.toFixed(1)}px)`;
+    const nx=dx/R, ny=dy/R, ax=Math.abs(nx);
+    input.steer=ax<0.08?0:Math.sign(nx)*Math.min(1,Math.pow((ax-0.08)/0.84,1.3));             // gentle near the middle, full lock at the rim
+    const back=ny>0.5&&ny>ax*1.1;                                                               // a hard turn must never count as braking
+    input.throttle=back?-0.6*Math.min(1,(ny-0.35)/0.5):(Math.hypot(nx,ny)>0.15?clamp(0.75-ny*0.4,0.6,1):null);
+    base.classList.toggle("back",back); base.classList.toggle("l",nx<-0.3); base.classList.toggle("r",nx>0.3); base.classList.toggle("u",ny<-0.3);
+  };
   zone.addEventListener("pointerdown",e=>{
     if(jid!==null)return; e.preventDefault();
-    jid=e.pointerId; ox=e.clientX; oy=e.clientY;
-    base.style.left=ox+"px"; base.style.top=(oy-zone.getBoundingClientRect().top)+"px"; base.classList.add("on"); setKnob(0,0);
-    input.joyActive=true; input.steer=0; input.throttle=null;
+    jid=e.pointerId; ox=e.clientX; oy=e.clientY; R=Math.max(40,base.offsetWidth*0.36);
+    base.classList.add("on"); place(); input.joyActive=true; read(ox,oy);
     try{zone.setPointerCapture(e.pointerId);}catch(_){}
   });
-  zone.addEventListener("pointermove",e=>{
-    if(e.pointerId!==jid)return;
-    let dx=e.clientX-ox, dy=e.clientY-oy; const d=Math.hypot(dx,dy);
-    if(d>R){dx*=R/d;dy*=R/d;}
-    setKnob(dx,dy);
-    const nx=dx/R, ny=dy/R;
-    input.steer=clamp((Math.abs(nx)<0.1?0:(nx-Math.sign(nx)*0.1)/0.9)*1.15,-1,1);
-    input.throttle=ny>0.3?-0.6*Math.min(1,(ny-0.3)/0.7):(ny<-0.25?1:null);
-  });
-  const joyEnd=e=>{ if(e.pointerId!==jid)return; jid=null; base.classList.remove("on"); input.joyActive=false; input.steer=0; input.throttle=null; };
+  zone.addEventListener("pointermove",e=>{ if(e.pointerId===jid)read(e.clientX,e.clientY); });
+  const joyEnd=e=>{
+    if(e.pointerId!==jid)return; jid=null;
+    base.className=""; base.style.left=base.style.top=""; knob.style.transform="";              // back to its resting corner
+    input.joyActive=false; input.steer=0; input.throttle=null;
+  };
   zone.addEventListener("pointerup",joyEnd); zone.addEventListener("pointercancel",joyEnd); zone.addEventListener("lostpointercapture",joyEnd);
-  // touch anywhere on the road and drag sideways to turn; a plain tap throws where you tapped
+
+  // tap the road to throw that way. With the button layout, dragging sideways on the road also steers.
   const dz=$("dragZone"); let did=null,dsx=0,dsy=0,dragging=false;
-  dz.addEventListener("pointerdown",e=>{ if(did!==null)return; e.preventDefault(); did=e.pointerId; dsx=e.clientX; dsy=e.clientY; dragging=false; try{dz.setPointerCapture(e.pointerId);}catch(_){} });
+  dz.addEventListener("pointerdown",e=>{ if(did!==null||e.pointerType==="mouse")return; e.preventDefault(); did=e.pointerId; dsx=e.clientX; dsy=e.clientY; dragging=false; try{dz.setPointerCapture(e.pointerId);}catch(_){} });
   dz.addEventListener("pointermove",e=>{
     if(e.pointerId!==did)return;
     const dx=e.clientX-dsx;
     if(!dragging&&Math.hypot(dx,e.clientY-dsy)>14)dragging=true;
-    if(dragging){ input.dragActive=true; input.dragSteer=clamp(dx/90,-1,1); }
+    if(dragging&&game.touchScheme==="dpad"){ input.dragActive=true; input.dragSteer=clamp(dx/90,-1,1); }
   });
   const dragEnd=e=>{
     if(e.pointerId!==did)return;

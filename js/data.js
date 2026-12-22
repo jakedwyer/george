@@ -20,8 +20,11 @@ const store = {
 };
 
 /* ---------------- PLATFORM ---------------- */
-const TOUCH=(window.matchMedia&&matchMedia("(pointer: coarse)").matches)||("ontouchstart" in window)||navigator.maxTouchPoints>0;
-const MOBILE=TOUCH&&Math.min(screen.width,screen.height)<=1024;   // phones + iPads: lighter render tier
+// What is the main pointer? A finger (phone, iPad) starts on the joystick. A mouse starts on the arrow keys, even on
+// a laptop whose screen also happens to take touch. Whatever gets used next wins: see setInputMode() in game.js.
+const IPAD=/iPad/.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);     // iPadOS says it is a Mac
+const TOUCH=IPAD||!!(window.matchMedia&&matchMedia("(pointer: coarse)").matches);
+const MOBILE=TOUCH&&Math.min(screen.width,screen.height)<=1100;   // phones + iPads: lighter render tier
 const FAST=/[?&]fast/.test(location.search);                      // low-fx mode for weak hardware / CI
 if(TOUCH)document.body.classList.add("touch");
 
@@ -53,19 +56,40 @@ function stickStats(lv){
 
 
 /* ---------------- CROSSE-PLAYERS ---------------- */
-// One entry per crosse-player. Edit names / teams here. Perks are game bonuses only, written
-// so a kid can read them: `perk` is the nickname, `tip` says what it does.
-const SKIN="#e0a87e";
+// Kits by team: jersey, its trim, shorts and helmet shell. Colours only, no logos.
+const TEAMS = {
+  atlas:    {name:"New York Atlas", short:"Atlas",          jersey:"#1c4db3", trim:"#f4f6f8", shorts:"#122a63", helmet:"#f1f3f5"},
+  cannons:  {name:"Boston Cannons", short:"Cannons",          jersey:"#16264d", trim:"#c8102e", shorts:"#16264d", helmet:"#f1f3f5"},
+  waterdogs:{name:"Philadelphia Waterdogs", short:"Waterdogs",  jersey:"#4c2a91", trim:"#f4f6f8", shorts:"#17131f", helmet:"#17131f"},
+  outlaws:  {name:"Denver Outlaws", short:"Outlaws",          jersey:"#18191c", trim:"#f26a21", shorts:"#18191c", helmet:"#f26a21"},
+  archers:  {name:"Utah Archers", short:"Archers",            jersey:"#e2602a", trim:"#f4f6f8", shorts:"#1a2740", helmet:"#1a2740"},
+  redwoods: {name:"California Redwoods", short:"Redwoods",     jersey:"#1e5a3b", trim:"#d9b45b", shorts:"#1e5a3b", helmet:"#1e5a3b"},
+  chaos:    {name:"Carolina Chaos", short:"Chaos",          jersey:"#e9ebee", trim:"#c01f2d", shorts:"#16171a", helmet:"#16171a"},
+  whipsnakes:{name:"Maryland Whipsnakes", short:"Whipsnakes",    jersey:"#bf1e2c", trim:"#f3c333", shorts:"#17181b", helmet:"#17181b"},
+  free:     {name:"Free agent",              jersey:"#7c8796", trim:"#f4f6f8", shorts:"#30363f", helmet:"#f1f3f5"},
+  cmu:      {name:"Carnegie Mellon",         jersey:"#a6192e", trim:"#d6d8db", shorts:"#2a2c30", helmet:"#f1f3f5"},
+};
+// One entry per crosse-player: name, team, position, jersey number. Teams are as of the end of the 2026 PLL season.
+// `color` is the racer's own colour on the map and name tag. Perks are game bonuses only, written so a kid can
+// read them: `perk` is the nickname, `tip` says what it does.
 const PLAYERS = [
-  {name:"Marcus Holman",      team:"Cannons",         pos:"Attack",  color:"#ff4d4d", skin:SKIN, jersey:"#c8102e", perk:"Rifle Arm",   tip:"Throws fly faster",            mod:{throw:1.12}},
-  {name:"Asher Nolting",      team:"Cannons",         pos:"Attack",  color:"#ffc61a", skin:SKIN, jersey:"#c8102e", perk:"Cannon Arm",  tip:"Throws fly farther",           mod:{range:1.15}},
-  {name:"Matt Campbell",      team:"Cannons",         pos:"Midfield",color:"#35b8ff", skin:SKIN, jersey:"#c8102e", perk:"Motor",       tip:"Higher top speed",             mod:{speed:1.08}},
-  {name:"Colin Kirst",        team:"Cannons",         pos:"Goalie",  color:"#3ddc6f", skin:SKIN, jersey:"#c8102e", perk:"Vacuum",      tip:"Scoops balls from far away",   mod:{scoop:1.6}},
-  {name:"Owen Grant",         team:"Cannons",         pos:"Defense", color:"#b07a55", skin:SKIN, jersey:"#c8102e", perk:"Lumber",      tip:"Hits stun rivals longer",      mod:{bigHit:1.35}},
-  {name:"Colin Schallenberg", team:"Carnegie Mellon", pos:"",        color:"#b56cff", skin:SKIN, jersey:"#a6192e", perk:"Quick Stick", tip:"Reloads faster",               mod:{cool:0.85}},
-  {name:"Xander Dixon",       team:"Carnegie Mellon", pos:"",        color:"#19d3c5", skin:SKIN, jersey:"#a6192e", perk:"Late Apex",   tip:"Turns sharper",                mod:{handling:1.10}},
-  {name:"Tartan Walk-On",     team:"Carnegie Mellon", pos:"",        color:"#ff6fa8", skin:SKIN, jersey:"#a6192e", perk:"Iron Ribs",   tip:"Shakes off hits quicker",      mod:{stun:0.7}},
+  {name:"Connor Shellenberger",team:"atlas",     num:1,  pos:"Attack",  color:"#3aa0ff", perk:"Quick Stick", tip:"Reloads faster",               mod:{cool:0.85}},
+  {name:"Xander Dickson",      team:"atlas",     num:10, pos:"Attack",  color:"#19d3c5", perk:"Late Apex",   tip:"Turns sharper",                mod:{handling:1.10}},
+  {name:"Marcus Holman",       team:"cannons",   num:1,  pos:"Attack",  color:"#ff4d4d", perk:"Rifle Arm",   tip:"Throws fly faster",            mod:{throw:1.12}},
+  {name:"Matt Campbell",       team:"cannons",   num:20, pos:"Midfield",color:"#8fd3ff", perk:"Motor",       tip:"Higher top speed",             mod:{speed:1.08}},
+  {name:"Colin Kirst",         team:"cannons",   num:5,  pos:"Goalie",  color:"#3ddc6f", perk:"Vacuum",      tip:"Scoops balls from far away",   mod:{scoop:1.6}},
+  {name:"Owen Grant",          team:"cannons",   num:81, pos:"Defense", color:"#c98a4b", perk:"Lumber",      tip:"Hits stun rivals longer",      mod:{bigHit:1.35}},
+  {name:"CJ Kirst",            team:"waterdogs", num:15, pos:"Attack",  color:"#b56cff", perk:"Record Book", tip:"Throws faster and farther",    mod:{throw:1.07,range:1.08}},
+  {name:"Michael Sowers",      team:"waterdogs", num:22, pos:"Attack",  color:"#e08cff", perk:"Ankle Breaker",tip:"Turns sharper, reloads faster",mod:{handling:1.06,cool:0.93}},
+  {name:"Brennan O'Neill",     team:"outlaws",   num:42, pos:"Attack",  color:"#ff8a1f", perk:"Heavy Shot",  tip:"Hard throws that stun longer", mod:{throw:1.06,bigHit:1.18}},
+  {name:"Brett Dobson",        team:"archers",   num:45, pos:"Goalie",  color:"#ffb24d", perk:"Big Saves",   tip:"Shakes off hits quicker",      mod:{stun:0.7}},
+  {name:"Dylan Molloy",        team:"redwoods",  num:4,  pos:"Attack",  color:"#7ddc3d", perk:"Freight Train",tip:"Fast, and hits hard",         mod:{speed:1.05,bigHit:1.15}},
+  {name:"Blaze Riorden",       team:"chaos",     num:0,  pos:"Goalie",  color:"#ff6fa8", perk:"Clear Artist",tip:"Throws fly farther",           mod:{range:1.15}},
+  {name:"TJ Malone",           team:"whipsnakes",num:7,  pos:"Attack",  color:"#ffd23f", perk:"Dodger",      tip:"Fast, and turns sharp",        mod:{speed:1.04,handling:1.06}},
+  {name:"Asher Nolting",       team:"free",      num:32, pos:"Attack",  color:"#dfe6ee", perk:"Power Feed",  tip:"Scoops from far, throws far",  mod:{scoop:1.3,range:1.08}},
+  {name:"Tartan Walk-On",      team:"cmu",       num:67, pos:"",        color:"#ff9e9e", perk:"Iron Ribs",   tip:"Recovers and scoops quicker",  mod:{stun:0.85,scoop:1.25}},
 ];
+for(const P of PLAYERS)P.kit=TEAMS[P.team];
 
 /* ---------------- THE GARAGE ---------------- */
 const RARITY = {

@@ -1,8 +1,8 @@
 'use strict';
 /* ================================================================
    LAXFOO RACING — rigs and crosse-players
-   Twelve SUVs and one articulated lacrosse player, modelled in
-   Blender (tools/blender_vehicles.py, tools/blender_lax.py). Here
+   Twelve SUVs and one skinned lacrosse player, modelled in
+   Blender (tools/blender_vehicles.py, tools/blender_player.py). Here
    they get physically based paint, glass, chrome and rubber, a
    jersey with a name and number, and a stick in their gloves.
    ================================================================ */
@@ -22,24 +22,70 @@ function ballMesh(r,ground){
   m.scale.setScalar(ground?4.4:Math.min(5.4,r*0.62)); m.castShadow=true; return m;      // a real ball is 3.6 units across the rigs' scale; these are a touch bigger so they read
 }
 
-/* ---------------- THE CROSSE-PLAYER ---------------- */
-const NUMBER_TEX=new Map();
-function numberTexture(P,num,jersey,ink){
-  const key=P.name+"|"+num+"|"+jersey+"|"+ink; let t=NUMBER_TEX.get(key);
-  if(!t){
-    t=canvasTex(256,256,(c,w,h)=>{
-      c.fillStyle=jersey; c.fillRect(0,0,w,h); c.fillStyle=ink; c.textAlign="center"; c.textBaseline="middle";
-      const last=P.name.split(" ").slice(-1)[0].toUpperCase();
-      let size=46; c.font=`800 ${size}px 'Arial Narrow','Helvetica Neue',Arial,sans-serif`; while(c.measureText(last).width>w*0.74&&size>14){ size-=2; c.font=`800 ${size}px 'Arial Narrow','Helvetica Neue',Arial,sans-serif`; }
-      c.fillText(last,w/2,40);
-      c.font="900 176px 'Arial Narrow','Helvetica Neue',Arial,sans-serif"; c.fillText(String(num),w/2,160);
-    });
-    t.flipY=false; t.needsUpdate=true;          // the model's patches use glTF texture coordinates
-    NUMBER_TEX.set(key,t);
-  }
-  return t;
+/* ---------------- THE CROSSE-PLAYER ----------------
+   A skinned figure (tools/blender_player.py) standing in the ready stance, front along +X, feet on y=0, in metres. Every
+   joint rests with no rotation, so a rotation is about the player's own axes: x roll, y turn, z lean back.
+   The stick leads and the arms follow. Each pose says where the crosse is, and two-bone arms carry the gloves to it, so
+   both hands stay on the shaft through a cradle, a throw or a cheer. */
+const PINFO=window.LAXFOO_PLAYER||null;           // {hi, lo, jerseyN, shortsN, skin, eyes, info}
+const PTEX={};
+if(PINFO){
+  for(const [id,uri] of [["player",PINFO.hi],["player_lo",PINFO.lo]])if(uri)assetTask("player "+id,loadGLB(uri).then(g=>{ MODEL[id]=prepModel(g,{slim:false}); }));
+  for(const [k,srgb] of [["skin",true],["eyes",true],["jerseyN",false],["shortsN",false]])
+    if(PINFO[k]&&!(FAST&&/N$/.test(k)))assetTask("player "+k,loadTex(PINFO[k],{srgb,repeat:false,flipY:false}).then(t=>{ PTEX[k]=t; }));
 }
+const JERSEY_FONT="'Barlow Condensed','Arial Narrow','Roboto Condensed','Helvetica Neue',Arial,sans-serif";
 const _lum=c=>c.r*0.3+c.g*0.6+c.b*0.1;
+const shadeHex=(hex,k)=>{ const c=new THREE.Color(hex); return "#"+(k<0?c.multiplyScalar(1+k):c.lerp(new THREE.Color(1,1,1),k)).getHexString(); };
+/* Kits are painted on the garment's flat pattern: the front fills the left half of the sheet, the back the right. `at` turns
+   metres (across the body, up from the floor) into canvas pixels on either half. */
+const KIT_TEX=new Map();
+function kitTexture(kind,key,w,h,info,paint){
+  key=kind+"|"+key; let t=KIT_TEX.get(key); if(t)return t;
+  t=canvasTex(w,h,(c)=>{
+    const sx=w*0.25/info.halfWidth, sy=h/(info.z1-info.z0);
+    const at=side=>(y,z)=>[(side>0?0.25*w+y*sx:0.75*w-y*sx),(info.z1-z)*sy];
+    paint(c,{w,h,sx,sy,front:at(1),back:at(-1)});
+  });
+  t.flipY=false; t.anisotropy=ANISO; t.needsUpdate=true; KIT_TEX.set(key,t); return t;
+}
+function piping(c,rims,w,h,col,width,keep){       // a trim line that follows the garment's real edge
+  c.strokeStyle=col; c.lineWidth=width*2; c.lineCap="round"; c.beginPath(); for(const r of rims)if(keep(r)){ c.moveTo(r[0]*w,r[1]*h); c.lineTo(r[2]*w,r[3]*h); } c.stroke(); c.lineCap="butt";
+}
+function jerseyTexture(P){
+  const K=P.kit, I=PINFO.info, big=!LOWFX, W=big?2048:1024, H=big?1024:512;
+  return kitTexture("jersey",P.name,W,H,I.jersey,(c,q)=>{
+    c.fillStyle=K.jersey; c.fillRect(0,0,W,H);
+    const ink=K.trim, dark=shadeHex(K.jersey,_lum(new THREE.Color(K.jersey))>0.4?-0.35:-0.45);
+    for(const at of [q.front,q.back]){
+      for(const s of [-1,1]){
+        const top=at(0,I.armpitZ-0.10)[1], [x0]=at(s*I.sideY,1.2), [x1]=at(s*(I.sideY+0.2),1.2); c.fillStyle=dark; c.fillRect(Math.min(x0,x1),top,Math.abs(x1-x0),H);      // side panels under the arms
+        c.strokeStyle=ink; c.lineWidth=0.009*q.sx; c.beginPath(); c.moveTo(x0,top); c.lineTo(x0,H); c.stroke();
+        // two stripes round each sleeve, square to the arm
+        const [sy,sz]=I.shoulder, [ey,ez]=I.elbow, L=Math.hypot(ey-sy,ez-sz), dy=(ey-sy)/L, dz=(ez-sz)/L;
+        for(const [t,wd] of [[I.cuff-0.034,0.015],[I.cuff-0.058,0.006]]){
+          const my=sy+dy*t, mz=sz+dz*t, [ax,ay]=at(s*(my-dz*0.15),mz+dy*0.15), [bx,by]=at(s*(my+dz*0.088),mz-dy*0.088);
+          c.strokeStyle=ink; c.lineWidth=wd*q.sy; c.beginPath(); c.moveTo(ax,ay); c.lineTo(bx,by); c.stroke();
+        }
+      }
+    }
+    piping(c,I.jersey.rims,W,H,ink,0.0085*q.sy,r=>r[1]<0.35&&Math.min(Math.abs(r[0]-0.25),Math.abs(r[0]-0.75))<0.09);     // the collar
+    // numbers and name
+    const num=String(P.num), text=(t,x,y,hM,maxM,wt)=>{
+      c.save(); c.translate(x,y); c.scale(q.sx/q.sy,1); let s=hM*q.sy/0.70; c.font=`${wt} ${s}px ${JERSEY_FONT}`;
+      const mw=c.measureText(t).width/q.sy; if(mw>maxM){ s*=maxM/mw; c.font=`${wt} ${s}px ${JERSEY_FONT}`; }
+      c.textAlign="center"; c.textBaseline="alphabetic"; c.lineJoin="round"; c.lineWidth=s*0.055; c.strokeStyle=dark; c.strokeText(t,0,0); c.fillStyle=ink; c.fillText(t,0,0); c.restore(); };
+    text(num,...q.front(0,I.chestZ),0.175,0.27,"800"); text(num,...q.back(0,I.backZ),0.235,0.32,"800");
+    text(P.name.split(" ").slice(-1)[0].toUpperCase(),...q.back(0,I.nameZ),0.046,0.30,"700");
+  });
+}
+function shortsTexture(P){
+  const K=P.kit, I=PINFO.info, W=LOWFX?512:1024, H=W/2;
+  return kitTexture("shorts",P.team,W,H,I.shorts,(c,q)=>{
+    c.fillStyle=K.shorts; c.fillRect(0,0,W,H);
+    for(const at of [q.front,q.back])for(const s of [-1,1]){ const [x]=at(s*I.shorts.halfWidth*0.90,1); c.fillStyle=K.trim; c.fillRect(x-0.014*q.sx,0,0.028*q.sx,H); }
+  });
+}
 // swap a named material on a model for a clear-coated one (helmet shells, car paint). Skipped on the low tier.
 function clearCoat(root,name,coat=1,coatRough=0.06){
   if(LOWFX)return;
@@ -53,87 +99,140 @@ function clearCoat(root,name,coat=1,coatRough=0.06){
   });
 }
 const D2R=Math.PI/180;
-/* The ready stance, solved in Blender so both gloves close round the shaft (tools/blender_lax.py):
-   knees bent, top hand (right) under the head of the stick, bottom hand at the butt end. Degrees, XYZ order. */
-const POSE_READY={torso:[0,0,-8],head:[0,6,6],legL_upper:[7,0,18],legL_lower:[0,0,-36],footL:[-7,0,18],legR_upper:[-7,0,18],legR_lower:[0,0,-36],footR:[7,0,18],
-  armR_upper:[0.8,-25.6,6.6],armR_lower:[0,0,125.8],handR:[1.5,-49.7,-40.6],armL_upper:[70.0,-49.5,68.4],armL_lower:[0,0,41.1],handL:[-27.2,9.8,15.8]};
-const POSE_Y=-0.0476;
+// copies share geometry; each gets its own joints, and one skeleton between all of its parts
+function cloneSkinned(src){
+  const g=cloneWithMats(src), by={}; g.traverse(o=>{ if(o.name)by[o.name]=o; }); let sk=null;
+  g.traverse(o=>{ if(!o.isSkinnedMesh)return;
+    if(!sk)sk=new THREE.Skeleton(o.skeleton.bones.map(b=>by[b.name]),o.skeleton.boneInverses);
+    o.bind(sk,o.bindMatrix); o.boundingSphere=new THREE.Sphere(new THREE.Vector3(0,1,0),1.7); });
+  return {g,by};
+}
+/* Where the crosse is in each pose, in chest space: r = the top (right) glove, d = the way the shaft points. */
+const POSES={
+  ready: {r:[0,0,0],            d:null},                       // filled in from the model
+  cock:  {r:[-0.06,1.55,0.36],  d:[-0.62,0.66,0.42]},          // wound up behind the ear
+  snap:  {r:[0.47,1.55,0.10],   d:[0.42,0.90,0.10]},           // let go, high and out in front
+  follow:{r:[0.46,1.12,-0.10],  d:[0.60,-0.30,-0.72]},         // carried across the body
+  cheer: {r:[0.12,1.95,0.24],   d:[-0.05,0.20,0.98]},          // overhead in both hands
+};
+const _q1=new THREE.Quaternion(),_q2=new THREE.Quaternion(),_q3=new THREE.Quaternion(),_m1=new THREE.Matrix4();
+const V3=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z);
+const _S=V3(),_E=V3(),_W=V3(),_G=V3(),_D=V3(),_R=V3(),_u=V3(),_f=V3(),_n=V3(),_p=V3(),_x=V3(),_z=V3();
+// the rotation whose x axis is `a` and whose z axis leans towards `n`
+function frameQ(out,a,n){ _x.copy(a).normalize(); _z.copy(n).addScaledVector(_x,-n.dot(_x)).normalize(); _p.crossVectors(_z,_x); return out.setFromRotationMatrix(_m1.makeBasis(_x,_p,_z)); }
+function setupArms(pl){
+  const N=pl.n, C=N.chest, top=V3(), butt=V3(), dir=V3(0,1,0).applyQuaternion(N.crosse.quaternion), I=PINFO.info;
+  butt.copy(N.crosse.position).addScaledVector(dir,I.butt); top.copy(butt).addScaledVector(dir,I.gap);
+  pl.arm={}; pl.rest={r:top.clone(),d:dir.clone()}; pl.gap=I.gap; pl.buttAt=I.butt;
+  // chest space: the chest joint sits at the origin of its own children
+  const chestAt=V3(); for(let o=C;o&&o!==pl.fig;o=o.parent)chestAt.add(o.position); pl.chestAt=chestAt;
+  for(const [s,grip,pole] of [["R",top,V3(-0.45,-0.35,0.85)],["L",butt,V3(-0.25,-0.75,-0.75)]]){
+    const S=N["arm"+s+"_upper"].position.clone(), E=S.clone().add(N["arm"+s+"_lower"].position), W=E.clone().add(N["hand"+s].position);
+    const u=E.clone().sub(S), f=W.clone().sub(E), n=V3().crossVectors(u,f), A={S,l1:u.length(),l2:f.length(),pole:pole.normalize(),off:W.clone().sub(grip)};
+    A.iu=frameQ(new THREE.Quaternion(),u,n).invert(); A.il=frameQ(new THREE.Quaternion(),f,n).invert(); A.ih=frameQ(new THREE.Quaternion(),dir,S.clone().sub(grip)).invert();
+    // bend towards where the elbow already is, so the ready pose comes out exactly as modelled
+    const t=W.clone().sub(S).normalize(); A.pole=u.clone().addScaledVector(t,-u.dot(t)).normalize().multiplyScalar(0.75).add(A.pole.multiplyScalar(0.25)); A.pole0=u.clone().addScaledVector(t,-u.dot(t)).normalize();
+    pl.arm[s]=A;
+  }
+}
+// put the crosse at (top glove, shaft direction) and bring both arms to it
+function holdCrosse(pl,top,dir,k){
+  const N=pl.n; dir.normalize();
+  N.crosse.position.copy(top).addScaledVector(dir,-(pl.gap+pl.buttAt));
+  _x.set(1,0,0); _u.copy(_x).addScaledVector(dir,-dir.x).normalize(); _f.crossVectors(_u,dir); N.crosse.quaternion.setFromRotationMatrix(_m1.makeBasis(_u,dir,_f));
+  for(const s of ["R","L"]){
+    const A=pl.arm[s]; _G.copy(top); if(s==="L")_G.addScaledVector(dir,-pl.gap);
+    // the glove turns round the shaft to face its own shoulder
+    frameQ(_q3,dir,_R.copy(A.S).sub(_G)).multiply(A.ih);
+    _W.copy(A.off).applyQuaternion(_q3).add(_G);
+    _u.copy(_W).sub(A.S); let D=_u.length(); _u.divideScalar(D); D=Math.min(D,(A.l1+A.l2)*0.998);
+    const c=(A.l1*A.l1+D*D-A.l2*A.l2)/(2*A.l1*D), sn=Math.sqrt(Math.max(0,1-c*c));
+    _n.copy(A.pole0).lerp(A.pole,k); _n.addScaledVector(_u,-_n.dot(_u)).normalize();
+    _E.copy(A.S).addScaledVector(_u,A.l1*c).addScaledVector(_n,A.l1*sn);
+    _S.copy(_E).sub(A.S); _f.copy(A.S).addScaledVector(_u,D).sub(_E); _D.crossVectors(_S,_f);
+    frameQ(_q1,_S,_D).multiply(A.iu); frameQ(_q2,_f,_D).multiply(A.il);
+    N["arm"+s+"_upper"].quaternion.copy(_q1);
+    N["arm"+s+"_lower"].quaternion.copy(_q1).invert().multiply(_q2);
+    N["hand"+s].quaternion.copy(_q2).invert().multiply(_q3);
+  }
+}
 // build one player. Returns {root, n:{joint nodes}, stick, ball, mats}; root is in metres, feet at y=0, facing +X.
-function buildPlayer(P,idx=0){
+function buildPlayer(P,idx=0,opt={}){
   const out={root:new THREE.Group(),n:{},torso:null,head:null,stick:null,ball:null,mats:[],t:Math.random()*10,throwT:0,hitT:0,cheerT:0};
-  const src=MODEL.player;
+  const src=(LOWFX&&!opt.hero&&MODEL.player_lo)||MODEL.player||MODEL.player_lo, K=P.kit;
   if(!src){        // the model failed to load: a plain stand-in so the race still runs
-    const j=new THREE.MeshStandardMaterial({color:_hex(P.jersey),roughness:0.8}), h=new THREE.MeshStandardMaterial({color:_hex(P.color),roughness:0.3});
+    const j=new THREE.MeshStandardMaterial({color:_hex(K.jersey),roughness:0.8}), h=new THREE.MeshStandardMaterial({color:_hex(K.helmet),roughness:0.3});
     const body=new THREE.Mesh(new THREE.CapsuleGeometry(0.2,0.9,4,10),j); body.position.y=1.0; const head=new THREE.Mesh(new THREE.SphereGeometry(0.15,14,10),h); head.position.y=1.72;
     out.root.add(body,head); out.mats=[j,h]; return out;
   }
-  const g=cloneWithMats(src); out.root.add(g);
-  clearCoat(g,"helmet",1,0.05);
-  const jersey=_hex(P.jersey), helmet=_hex(P.color), light=_lum(jersey)>0.45, white=new THREE.Color(0xf2f2ee), dark=new THREE.Color(0x15171c);
-  const ink=light?"#15171c":"#f2f2ee", trim=light?dark:white;
-  const COL={jersey:jersey,jerseyTrim:trim,shorts:light?dark:jersey.clone().multiplyScalar(0.55),helmet:helmet,helmetTrim:trim,gloves:white,glovesTrim:jersey,socks:white,cleats:dark,pads:dark,skin:_hex(P.skin,0xe0a87e)};
-  const numTex=numberTexture(P,P.num||idx+1,"#"+jersey.getHexString(),ink);
+  const {g,by}=cloneSkinned(src); out.root.add(g); out.fig=by.player||g; out.n=by;
+  clearCoat(g,"helmet",1,0.05); clearCoat(g,"helmetTrim",0.7,0.1);
+  const white=new THREE.Color(0xeceae4), dark=new THREE.Color(0x15171c), jersey=_hex(K.jersey), helmet=_hex(K.helmet);
+  const trimOn=Math.abs(_lum(jersey)-_lum(helmet))>0.08?jersey:_hex(K.trim);                     // whatever stands out against the shell
+  const COL={helmet,helmetTrim:trimOn,gloves:_lum(jersey)>0.5?dark:white,glovesTrim:_lum(jersey)>0.5?_hex(K.trim):jersey,socks:white,cleats:dark,sole:white,pads:dark,palm:dark,strap:white};
+  const rough={jersey:0.86,shorts:0.84,socks:0.92,gloves:0.62,glovesTrim:0.6,palm:0.8,pads:0.6,cleats:0.42,sole:0.6,strap:0.8,skin:0.56,liner:1};
   eachMat(g,(m,o)=>{
+    m.vertexColors=true;
     if(COL[m.name])m.color.copy(COL[m.name]);
-    if(m.name==="number"){ m.map=numTex; m.color.setHex(0xffffff); m.roughness=0.8; }
-    if(m.name==="jersey"||m.name==="shorts"||m.name==="socks"){ m.roughness=0.82; }
-    if(m.name==="helmet"){ m.roughness=0.14; m.metalness=0; m.userData.envK=1.25; }
-    if(m.name==="facemask"){ m.metalness=1; m.roughness=0.25; m.color.setHex(0xd8dadd); }
-    if(m.name==="faceShadow"){ m.color.setHex(0x050505); m.roughness=1; }
-    if(m.name==="skin"){ m.roughness=0.55; }
-    out.mats.push(m);
+    if(rough[m.name]!==undefined)m.roughness=rough[m.name];
+    if(m.name==="jersey"){ m.color.setHex(0xffffff); m.map=jerseyTexture(P); if(PTEX.jerseyN){ m.normalMap=PTEX.jerseyN; m.normalScale.setScalar(1.5); } m.side=THREE.DoubleSide; }
+    if(m.name==="shorts"){ m.color.setHex(0xffffff); m.map=shortsTexture(P); if(PTEX.shortsN){ m.normalMap=PTEX.shortsN; m.normalScale.setScalar(1.5); } m.side=THREE.DoubleSide; }
+    if(m.name==="skin"){ m.color.setHex(0xffffff); m.map=PTEX.skin||null; if(!m.map)m.color.setHex(0xd9a583); }
+    if(m.name==="eyes"){ m.color.setHex(0xffffff); m.map=PTEX.eyes||null; m.roughness=0.08; }
+    if(m.name==="liner")m.color.setHex(0x0b0b0d);
+    if(m.name==="helmet"){ m.roughness=0.16; m.metalness=0; m.userData.envK=1.2; }
+    if(m.name==="helmetTrim")m.roughness=0.24;
+    if(m.name==="facemask"){ m.metalness=1; m.roughness=0.22; m.color.setHex(0xd8dadd); m.userData.envK=1.2; }
+    m.needsUpdate=true; out.mats.push(m);
   });
-  const N=out.n;
-  g.traverse(o=>{ if(o.name)N[o.name]=o; });
-  out.torso=N.torso||null; out.head=N.head||null;
-  for(const k in POSE_READY){ const o=N[k], r=POSE_READY[k]; if(o){ o.rotation.order="XYZ"; o.rotation.set(r[0]*D2R,r[1]*D2R,r[2]*D2R); } }
-  if(N.player)N.player.position.y=POSE_Y;
-  // the stick sits in the top hand's grip; the pose brings the bottom hand onto the butt end
-  if(MODEL.stick&&N.gripR){
-    const stick=cloneWithMats(MODEL.stick), hold=new THREE.Group(); hold.position.set(0,-0.60,0); hold.add(stick); N.gripR.add(hold);
+  out.torso=by.torso||null; out.head=by.head||null;
+  if(by.crosse&&by.chest)setupArms(out);
+  if(MODEL.stick&&by.crosse){
+    const stick=cloneWithMats(MODEL.stick); by.crosse.add(stick);
     eachMat(stick,m=>{
-      if(m.name==="head"){ m.color.copy(_lum(helmet)<0.08?white:helmet); m.roughness=0.35; }
+      if(m.name==="head"){ m.color.copy(_lum(helmet)<0.06?white:helmet); m.roughness=0.35; }
       if(m.name==="shaft"){ m.metalness=1; m.roughness=0.3; }
       if(m.name==="ball"){ m.color.setHex(0xf3f3ee); }
-      if(m.name==="pocket"){ meshMat(m,1,true,0.16); m.color.setHex(0xf4f4f0); } else if(m.name==="strings")m.side=THREE.DoubleSide;
+      if(m.name==="strings"){ m.color.copy(_hex(K.trim)); m.side=THREE.DoubleSide; }
+      if(m.name==="pocket"){ meshMat(m,1,true,0.16); m.color.setHex(0xf4f4f0); }
       out.mats.push(m);
     });
     out.stick=stick; out.ball=stick.getObjectByName("ball")||null;
   }
   return out;
 }
-const _pr=(pl,k,x,y,z)=>{ const o=pl.n[k], r=POSE_READY[k]; if(o)o.rotation.set((r[0]+x)*D2R,(r[1]+y)*D2R,(r[2]+z)*D2R); };
-// per-frame pose, layered on the ready stance. o: {dt, steer (-1..1), hasBall, legs (false: hidden inside a rig)}
+const _ease=e=>e*e*(3-2*e), _top=V3(), _dir=V3(), _t2=V3(), _d2=V3();
+const _pose=(pl,n,t,d)=>{ if(n==="ready"){ t.copy(pl.rest.r); d.copy(pl.rest.d); } else { const p=POSES[n]; t.set(...p.r).sub(pl.chestAt); d.set(...p.d).normalize(); } };
+const _rot=(pl,k,x,y,z)=>{ const o=pl.n[k]; if(o)o.rotation.set(x*D2R,y*D2R,z*D2R); };
+// per-frame pose. o: {dt, steer (-1..1), hasBall}
 function animPlayer(pl,o){
   const dt=o.dt||0.016; pl.t+=dt;
-  if(pl.throwT>0)pl.throwT=Math.max(0,pl.throwT-dt/0.46);
+  if(pl.throwT>0)pl.throwT=Math.max(0,pl.throwT-dt/0.62);
   if(pl.hitT>0)pl.hitT=Math.max(0,pl.hitT-dt/0.9);
-  if(pl.cheerT>0)pl.cheerT=Math.max(0,pl.cheerT-dt/1.3);
-  if(!pl.n.torso)return;
-  const st=o.steer||0, u=1-pl.throwT;
-  // breathing and the cradle keep the figure alive
-  let yaw=3*Math.sin(pl.t*2.1), lean=1.2*Math.sin(pl.t*1.3), roll=st*8, arms=0, whip=0, headPitch=0;
-  if(pl.throwT>0){          // wind up to the stick side, whip across the body, follow through
-    if(u<0.32){ const e=u/0.32, k=e*e*(3-2*e); yaw+=-46*k; lean+=9*k; arms=26*k; whip=-22*k; }
-    else if(u<0.52){ const e=(u-0.32)/0.2; yaw+=-46+92*e; lean+=9-33*e; arms=26-8*e; whip=-22+60*e; }
-    else { const e=(u-0.52)/0.48, k=1-e*e*(3-2*e); yaw+=46*k; lean+=-24*k; arms=18*k; whip=38*k; }
+  if(pl.cheerT>0)pl.cheerT=Math.max(0,pl.cheerT-dt/1.5);
+  if(!pl.arm)return;
+  const st=o.steer||0, u=1-pl.throwT, cr=Math.sin(pl.t*6.2)*(o.hasBall===false?0.2:1);
+  // breathing, looking around and the cradle keep the figure alive
+  let yaw=3*Math.sin(pl.t*1.7), lean=1.1*Math.sin(pl.t*1.3), roll=st*9, headPitch=0, k=0;
+  _pose(pl,"ready",_top,_dir); _dir.x+=0.05*cr; _dir.z+=0.07*cr; _top.x+=0.012*cr; _top.y+=0.010*Math.sin(pl.t*1.3);
+  if(pl.throwT>0){          // wind up over the stick side, snap over the top, follow through across the body
+    const seg=(a,b,x)=>{ _pose(pl,a,_t2,_d2); const A=_t2.clone(),B=_d2.clone(); _pose(pl,b,_t2,_d2); _top.copy(A.lerp(_t2,x)); _dir.copy(B.lerp(_d2,x)); };
+    if(u<0.30){ const e=_ease(u/0.30); seg("ready","cock",e); yaw+=-40*e; lean+=9*e; k=e; }
+    else if(u<0.46){ const e=(u-0.30)/0.16; seg("cock","snap",e*e); yaw+=-40+66*e; lean+=9-19*e; k=1; }
+    else if(u<0.62){ const e=(u-0.46)/0.16; seg("snap","follow",e); yaw+=26+16*e; lean+=-10-8*e; k=1; }
+    else { const e=_ease((u-0.62)/0.38); seg("follow","ready",e); yaw+=42*(1-e); lean+=-18*(1-e); k=1-e; }
   }
-  if(pl.hitT>0){ const k=Math.sin(pl.hitT*Math.PI); lean+=26*k; yaw+=24*Math.sin(pl.hitT*14)*k; headPitch=18*k; }
-  let cheer=0; if(pl.cheerT>0){ cheer=Math.sin(Math.min(1,pl.cheerT*1.6)*Math.PI/2)*Math.min(1,(1-pl.cheerT)*6); lean+=7*cheer; }
-  _pr(pl,"torso",roll,yaw,lean);
-  _pr(pl,"head",0,-yaw*0.55-st*14,headPitch+(cheer?8*cheer:0));
-  // both arms lift together so the gloves stay on the shaft; a cheer punches the stick overhead
-  _pr(pl,"armR_upper",0,0,arms+cheer*62); _pr(pl,"armL_upper",0,0,arms*0.9+cheer*48);
-  _pr(pl,"armR_lower",0,0,-cheer*30+whip*0.25); _pr(pl,"armL_lower",0,0,cheer*18);
-  if(pl.stick){
-    pl.stick.rotation.y=0.6*Math.sin(pl.t*7.5)*(o.hasBall===false?0.25:1);       // the cradle: rolling the shaft in the gloves
-    pl.stick.rotation.z=whip*D2R*0.5;
-  }
-  if(pl.ball)pl.ball.visible=o.hasBall!==false&&!(pl.throwT>0&&u>0.45);
+  if(pl.hitT>0){ const h=Math.sin(pl.hitT*Math.PI); lean+=20*h; yaw+=26*Math.sin(pl.hitT*14)*h; headPitch=16*h; _top.y+=0.10*h; _dir.z+=0.3*h*Math.sin(pl.hitT*11); }
+  if(pl.cheerT>0){ const c=_ease(clamp(Math.min(pl.cheerT*4,(1-pl.cheerT)*6),0,1)); _pose(pl,"cheer",_t2,_d2); _t2.y+=0.05*Math.sin(pl.t*17); _top.lerp(_t2,c); _dir.lerp(_d2,c); lean+=7*c; headPitch+=9*c; k=Math.max(k,c); }
+  _rot(pl,"torso",roll*0.5,yaw*0.45,lean*0.5); _rot(pl,"chest",roll*0.5,yaw*0.55,lean*0.5);
+  _rot(pl,"head",-roll*0.6,-yaw*0.7-st*16,headPitch-lean*0.6);
+  holdCrosse(pl,_top,_dir,k);
+  if(pl.stick)pl.stick.rotation.y=0.55*cr;                                                      // the cradle: rolling the shaft in the gloves
+  if(pl.ball)pl.ball.visible=o.hasBall!==false&&!(pl.throwT>0&&u>0.42);
 }
 // a player standing on the ground with a stick (pick screen, the hop-out-and-swing figure), `u` plan units per metre
 function buildStandingDriver(P,u,opt={}){
-  const pl=buildPlayer(P,PLAYERS.indexOf(P)), g=new THREE.Group();
+  const pl=buildPlayer(P,PLAYERS.indexOf(P),{hero:opt.env!==undefined}), g=new THREE.Group();
   pl.root.scale.setScalar(u); pl.root.rotation.y=0; g.add(pl.root); g.userData.player=pl;
   for(const m of pl.mats){ if(opt.env!==undefined){ m.envMap=opt.env; m.envMapIntensity=(opt.envK||1)*(m.userData.envK||1); } }
   g.traverse(o=>{ if(o.isMesh){ o.castShadow=true; o.receiveShadow=true; } });

@@ -65,22 +65,30 @@ The results screen counts goals, ground balls, hits and your top stick.
 
 | | Keyboard | Touch | Gamepad |
 |---|---|---|---|
-| Steer | `A` `D` or arrows | Big arrow buttons, or drag anywhere on the road | Left stick or D-pad |
-| Gas / brake | `W` / `S` (Kid Mode has auto-gas) | GAS / BRAKE | Right / left trigger |
+| Steer | `←` `→` (or `A` `D`) | **Joystick**: slide it left and right | Left stick or D-pad |
+| Gas / brake | `↑` / `↓` (or `W` / `S`) | Push the joystick up for gas, pull it back to brake and reverse | Right / left trigger |
 | Throw or shoot | `Space` or `X`, or click the road | THROW, or tap the road | **A** |
 | Use power-up | `E`, `F` or `Enter` | Tap the power-up box | **X**, **B** or **Y** |
 | Drift | `Shift` | DRIFT | Either bumper |
 | Rescue | `R` | | |
 | Pause | `Esc` or `P` | Pause button | **Start** |
 
-Menus work with the mouse, touch, arrow keys and `Enter`, or a gamepad. On phones the pause
-menu can swap the arrow buttons for a virtual joystick.
+Kid Mode holds the gas for you, so steering is all there is to learn.
+
+Tablets and phones get the joystick. It rests in the bottom left corner and jumps to wherever
+the thumb lands on that half of the screen. Computers get the arrow keys, drawn on screen so
+a new player can see which key does what. The game follows whichever was used last, so an
+iPad with a keyboard can switch between the two. The pause menu can swap the joystick for
+plain arrow buttons.
+
+Menus work with the mouse, touch, arrow keys and `Enter`, or a gamepad.
 
 ### iPhone and iPad
 
 Works in Safari and can be added to the home screen as a full-screen app. Play in
 landscape. The HUD respects the notch and home-indicator safe areas, and the renderer uses a
-lighter tier on mobile GPUs.
+lighter tier on mobile GPUs. If the frame rate drops, the game lowers its resolution a notch
+to stay smooth, and raises it again when there is room.
 
 ## The track
 
@@ -100,18 +108,34 @@ Every rig is a 4WD SUV, rarity-tiered from Common to Legendary:
 | Uncommon | Jeep Cherokee XJ · '21 Bronco Badlands · '97 4Runner Limited |
 | Rare | Land Rover Defender 90 · Willys CJ-5 |
 | Epic | '66 Bronco Half-Cab · Range Rover Classic |
-| **Legendary** | **'85 Toyota 4Runner SR5 Soft Top**: tan, top off, and the only one in existence. Starts at Stick 3. |
+| **Legendary** | **'85 Toyota 4Runner SR5 Soft Top**: tan, with a canvas top rolled back over the player, and the only one in existence. Starts at Stick 3. |
 
 Rarer rigs run hotter stats. The computer never takes the '85. If you don't drive it,
 nobody does.
 
 ## The crosse-players
 
-Two rosters: the **Cannons** (Marcus Holman, Asher Nolting, Matt Campbell, Colin Kirst,
-Owen Grant) and **Carnegie Mellon** (Colin Schallenberg, Xander Dixon and a walk-on). Each
-has one perk, such as faster throws, a ball vacuum or quicker reloads. The roster is the
-`PLAYERS` list in `js/data.js`. The perks are game bonuses, not statements about the real
-players, and the figures are generic helmeted players, not likenesses.
+| Team | Players |
+|---|---|
+| New York Atlas | Connor Shellenberger #1 · Xander Dickson #10 |
+| Boston Cannons | Marcus Holman #1 · Matt Campbell #20 · Colin Kirst #5 · Owen Grant #81 |
+| Philadelphia Waterdogs | CJ Kirst #15 · Michael Sowers #22 |
+| Denver Outlaws | Brennan O'Neill #42 |
+| Utah Archers | Brett Dobson #45 |
+| California Redwoods | Dylan Molloy #4 |
+| Carolina Chaos | Blaze Riorden #0 |
+| Maryland Whipsnakes | TJ Malone #7 |
+| Free agent | Asher Nolting #32 |
+| Carnegie Mellon | Tartan Walk-On #67 (made up) |
+
+Teams and numbers are from the end of the 2026 PLL season. Rosters change every winter: to
+move a player, edit `team` and `num` in the `PLAYERS` list in `js/data.js`. Uniform colours
+are in the `TEAMS` table above it. The uniforms are plain ones in each team's colours, with
+no logos.
+
+Each player has one perk, such as faster throws, a ball vacuum or quicker reloads. The perks
+are game bonuses, not statements about the real players, and the figures share one generic
+face, not likenesses.
 
 ## How it is built
 
@@ -120,7 +144,8 @@ Plain script files, no build step. They load in this order:
 | File | What it holds |
 |---|---|
 | `vendor/three-bundle.js` | three.js r152 with the glTF loader, HDR loader and post-processing passes |
-| `assets/models.js` | The twelve rigs, the player, the stick and the lacrosse gear, built in Blender |
+| `assets/models.js` | The twelve rigs, the stick and the lacrosse gear, built in Blender |
+| `assets/player.js` | The lacrosse player in two levels of detail, with skin and cloth textures |
 | `assets/props.js` | Scanned furniture and household props from Poly Haven |
 | `assets/surfaces.js` | Scanned floor, wall, brick, wood and grass materials from Poly Haven |
 | `assets/sky.js` | A real photographed sky and a daylit room for reflections |
@@ -145,9 +170,13 @@ Plain script files, no build step. They load in this order:
   light level of wherever they are standing.
 - **A camera model.** Exposure adapts between the dim hallway and the sunny yard, with a
   filmic curve, bloom, a little vignette and grain on desktop.
-- **Limits.** The rigs and the player are procedural Blender models with physically based
-  paint, glass and chrome but no scanned detail, so up close they read as good scale
-  models, not photographs.
+- **A real human figure.** The player starts from the MakeHuman body with a photographic skin
+  texture. The jersey and shorts are cloth simulated over shoulder pads, and the fingers are
+  solved to close round the shaft. In the game the stick leads and both arms follow it.
+- **Modelled turf.** The track surface is a tile of about 72,000 grass blades rendered from
+  above in Blender, with its own normal map.
+- **Limits.** The rigs are procedural Blender models with physically based paint, glass and
+  chrome but no scanned detail, so up close they read as good scale models, not photographs.
 
 ### Asset pipeline
 
@@ -160,13 +189,17 @@ python3 tools/house_layout.py tools/track.json                   # where the fur
 python3 tools/blender_house.py --track tools/track.json --models <dir> --hdri <sky.hdr> --out build/house --bake
 python3 tools/embed_house.py build/house                         # house.js
 python3 tools/blender_vehicles.py --out build/vehicles           # twelve SUVs
-python3 tools/blender_lax.py --out build/lax                     # player, stick, goal, gear
+python3 tools/blender_lax.py --out build/lax                     # stick, goal, gear
 python3 tools/embed_models.py build/vehicles build/lax --gltf-transform <gltf-transform>   # models.js
+python3 tools/blender_player.py --mh <mpfb2 data> --skins <skin textures> --out build/player     # the player
+python3 tools/embed_player.py build/player                       # player.js
+python3 tools/blender_turf.py build/turf --pack assets/surfaces.js   # turf (run after polyhaven.py)
 ```
 
 ## Credits
 
 - Furniture, surface scans and HDR skies: [Poly Haven](https://polyhaven.com), CC0.
+- Base body, skeleton and skin textures: [MakeHuman](http://www.makehumancommunity.org), CC0.
 - three.js, MIT licence.
 - Vehicle names are used descriptively. This is a fan project with no affiliation to any
   manufacturer, league, team or school.
